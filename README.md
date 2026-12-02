@@ -27,6 +27,10 @@ Indicateurs TradingView réécrits en MQL5, avec le même calcul et le même ren
 | `Pine/CX_LiqSmcTjr.pine` | TradingView (Pine v6) : Liquidity Swings & Sweeps + TJR Swing High/Low + BOS + FluidTrades SMC Lite + IMFVG |
 | `Pine/CX_AVPT.pine` | TradingView (Pine v6) : Anchored VWAP Pullback & Target Zones [PhenLabs] sans courbe ni bandes VWAP, + tableau des signaux D1 → M5 (bas droite) |
 | `Pine/CX_LiqGrab.pine` | TradingView (Pine v6) : Liquidity Grab (SFP, validation volume UT inférieure) + FVG + MSS/BOS, signal et alerte SFP → FVG → MSS + Triad Frame Basic (sessions, PDH/PDL, PWH/PWL, PMH/PML, opens) + CX Signal (BUY / SELL avec SL et TP : Strong après prise de la carte, croix ratée) + Range Breaker |
+| `Pine/CX_KeyLiq.pine` | TradingView : Key Liquidity Levels & Confirmation (reproduction Milana Trades) — niveaux, sweeps, FVG / IFVG, CISD / MSS + signaux BUY / SELL / SL / TP |
+| `Pine/CX_SessionProfile.pine` | TradingView : Session Liquidity & Profile (reproduction Milana Trades) — sessions, liquidité, profil Volume / TPO, POC / VAH / VAL |
+| `Pine/CX_ADR.pine` | TradingView : Average Range Projection ADR / AWR / AMR (reproduction Milana Trades) |
+| `Pine/CX_SMT.pine` | TradingView : SMT Divergence + PSP / PCP (reproduction Milana Trades) + signaux BUY / SELL / SL / TP |
 | `Pine/CX_Pressure.pine` | TradingView (Pine v6, panneau) : pression achat / vente, Fast / Core / Strong / Established Trend, Long / Short Covered, Pressure Cross, Pre Signals, jauge de force, tableau |
 
 ## Installation

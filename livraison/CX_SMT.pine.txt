@@ -1,0 +1,305 @@
+﻿// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// CX SMT Divergence + PSP / PCP
+// Reproduction, d'après sa description publique, de « SMT Divergence PSP&PCP – Milana Trades »
+// (code d'origine protégé : écriture indépendante). Ajout CX : affichage des signaux BUY / SELL avec SL et TP.
+//   1. SMT : swings hauts / bas du graphique comparés à ceux de 1 ou 2 symboles de référence.
+//      Le graphique fait un nouvel extrême et la référence ne le confirme pas (ou l'inverse) → -SMT / +SMT,
+//      reliés par une ligne ; supprimés quand le prix casse l'extrême.
+//   2. PSP (Precision Swing Point) : au swing, la bougie du graphique et celle d'une référence ont des couleurs
+//      opposées. PCP (Precision Candle Point) : PSP confirmé par la bougie suivante qui clôture au-delà
+//      du corps de la bougie du swing (plus prudent). Supprimés quand le prix casse l'extrême.
+//   3. Corrélation avec chaque référence (tableau).
+//   4. (CX) Signal : PCP (avec SMT récent dans le même sens, option) → BUY / SELL, SL derrière le swing, TP en R.
+
+//@version=6
+indicator("CX SMT Divergence + PSP / PCP", shorttitle = "CX SMT", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 500)
+
+// ============================================================================
+// RÉGLAGES
+// ============================================================================
+string G_S = "Symbols"
+string ref1  = input.symbol("CAPITALCOM:US500", "Reference 1", group = G_S)
+bool   use2  = input.bool(false, "Use reference 2", inline = "r2", group = G_S)
+string ref2  = input.symbol("CAPITALCOM:US30", "", inline = "r2", group = G_S)
+
+string G_D = "SMT Divergence"
+bool   smtOn   = input.bool(true, "Show SMT", group = G_D)
+int    smtLen  = input.int(5, "Pivot lookback", minval = 1, maxval = 30, group = G_D)
+color  smtBull = input.color(#089981, "Bullish (+SMT)", inline = "sc", group = G_D)
+color  smtBear = input.color(#F23645, "Bearish (-SMT)", inline = "sc", group = G_D)
+string smtStyIn = input.string("Solid", "Line style", options = ["Solid", "Dashed", "Dotted"], group = G_D)
+string txtSzIn = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal"], group = G_D)
+
+string G_P = "PSP / PCP"
+bool   pspOn   = input.bool(true, "Show PSP", group = G_P)
+bool   pcpOn   = input.bool(true, "Show PCP", group = G_P)
+int    pspLen  = input.int(2, "Swing lookback", minval = 1, maxval = 20, group = G_P)
+color  pBull   = input.color(#2962FF, "Bullish", inline = "pc", group = G_P)
+color  pBear   = input.color(#FF9800, "Bearish", inline = "pc", group = G_P)
+
+string G_C = "Correlation"
+bool   corrOn  = input.bool(true, "Show correlation", group = G_C)
+int    corrLen = input.int(50, "Length", minval = 5, group = G_C)
+
+string G_SG = "Signaux BUY / SELL (ajout CX)"
+bool   sgOn     = input.bool(true, "Afficher les signaux", group = G_SG, tooltip = "Signal = PCP. Option : un SMT dans le même sens doit avoir été tracé dans les N dernières bougies.")
+bool   sgNeedSmt = input.bool(true, "Exiger un SMT récent dans le même sens", group = G_SG)
+int    sgSmtBars = input.int(20, "SMT au plus N bougies avant", minval = 1, group = G_SG)
+float  sgBufAtr = input.float(0.1, "Marge du SL (× ATR 14)", minval = 0.0, step = 0.05, group = G_SG)
+float  sgRR     = input.float(2.0, "TP (× risque)", minval = 0.5, step = 0.5, group = G_SG)
+int    sgHorizon = input.int(100, "Fin du plan sans TP ni SL (bougies)", minval = 5, group = G_SG)
+int    sgPlans  = input.int(3, "Plans de trade dessinés", minval = 0, maxval = 20, group = G_SG)
+int    sgTags   = input.int(6, "Étiquettes BUY / SELL", minval = 0, maxval = 50, group = G_SG)
+color  sgBull   = input.color(#00E6A8, "Haussier / TP", inline = "sg", group = G_SG)
+color  sgBear   = input.color(#FF3B69, "Baissier / SL", inline = "sg", group = G_SG)
+
+// ============================================================================
+// DONNÉES
+// ============================================================================
+string smtSty = smtStyIn == "Dashed" ? line.style_dashed : smtStyIn == "Dotted" ? line.style_dotted : line.style_solid
+string txtSz  = txtSzIn == "Tiny" ? size.tiny : txtSzIn == "Normal" ? size.normal : size.small
+float  atr14  = ta.atr(14)
+
+[r1O, r1H, r1L, r1C] = request.security(ref1, timeframe.period, [open, high, low, close], gaps = barmerge.gaps_off)
+[r2O, r2H, r2L, r2C] = request.security(ref2, timeframe.period, [open, high, low, close], gaps = barmerge.gaps_off)
+
+// ============================================================================
+// 1. SMT DIVERGENCE
+// ============================================================================
+type Mark
+    int   dir          // 1 haussier, -1 baissier
+    float ext          // extrême à casser pour invalider
+    line  ln
+    label lb
+
+var array<Mark> smts = array.new<Mark>()
+var array<Mark> psps = array.new<Mark>()
+
+float sPh = ta.pivothigh(high, smtLen, smtLen)
+float sPl = ta.pivotlow(low, smtLen, smtLen)
+var float prH = na
+var int   prHB = na
+var float prH1 = na
+var float prH2 = na
+var float prL = na
+var int   prLB = na
+var float prL1 = na
+var float prL2 = na
+var int   lastBullSmt = -100000
+var int   lastBearSmt = -100000
+bool bullSmtNow = false
+bool bearSmtNow = false
+
+// divergence : l'un fait un nouvel extrême, l'autre non
+f_div(float a0, float a1, float b0, float b1, bool highs) =>
+    bool d = false
+    if not na(a0) and not na(a1) and not na(b0) and not na(b1)
+        d := highs ? ((a0 > a1 and b0 <= b1) or (a0 <= a1 and b0 > b1)) : ((a0 < a1 and b0 >= b1) or (a0 >= a1 and b0 < b1))
+    d
+
+if not na(sPh)
+    int   x  = bar_index - smtLen
+    float h1 = r1H[smtLen]
+    float h2 = use2 ? r2H[smtLen] : na
+    if not na(prH)
+        bool dv = f_div(sPh, prH, h1, prH1, true) or (use2 and f_div(sPh, prH, h2, prH2, true))
+        if dv
+            bearSmtNow := true
+            lastBearSmt := bar_index
+            if smtOn
+                line l = line.new(prHB, prH, x, sPh, color = smtBear, style = smtSty)
+                label b = label.new(x, sPh, "-SMT", style = label.style_label_down, color = color.new(smtBear, 100), textcolor = smtBear, size = txtSz)
+                array.push(smts, Mark.new(-1, math.max(sPh, prH), l, b))
+    prH := sPh
+    prHB := x
+    prH1 := h1
+    prH2 := h2
+if not na(sPl)
+    int   x  = bar_index - smtLen
+    float l1 = r1L[smtLen]
+    float l2 = use2 ? r2L[smtLen] : na
+    if not na(prL)
+        bool dv = f_div(sPl, prL, l1, prL1, false) or (use2 and f_div(sPl, prL, l2, prL2, false))
+        if dv
+            bullSmtNow := true
+            lastBullSmt := bar_index
+            if smtOn
+                line l = line.new(prLB, prL, x, sPl, color = smtBull, style = smtSty)
+                label b = label.new(x, sPl, "+SMT", style = label.style_label_up, color = color.new(smtBull, 100), textcolor = smtBull, size = txtSz)
+                array.push(smts, Mark.new(1, math.min(sPl, prL), l, b))
+    prL := sPl
+    prLB := x
+    prL1 := l1
+    prL2 := l2
+
+// ============================================================================
+// 2. PSP / PCP
+// ============================================================================
+float pPh = ta.pivothigh(high, pspLen, pspLen)
+float pPl = ta.pivotlow(low, pspLen, pspLen)
+bool bullPsp = false
+bool bearPsp = false
+bool bullPcp = false
+bool bearPcp = false
+float pcpExt = na
+
+f_opp(float o, float c, float ro, float rc) =>
+    not na(ro) and not na(rc) and ((c > o and rc < ro) or (c < o and rc > ro))
+
+if not na(pPh)
+    int k = pspLen
+    bool psp = f_opp(open[k], close[k], r1O[k], r1C[k]) or (use2 and f_opp(open[k], close[k], r2O[k], r2C[k]))
+    if psp
+        bearPsp := true
+        bool pcp = close[k - 1] < math.min(open[k], close[k])
+        bearPcp := pcp
+        pcpExt := pPh
+        bool show = pcp ? pcpOn : pspOn
+        if show
+            label b = label.new(bar_index - k, high[k], pcp ? "PCP" : "PSP", style = label.style_label_down, color = color.new(pBear, pcp ? 0 : 40), textcolor = color.white, size = size.tiny)
+            array.push(psps, Mark.new(-1, pPh, na, b))
+if not na(pPl)
+    int k = pspLen
+    bool psp = f_opp(open[k], close[k], r1O[k], r1C[k]) or (use2 and f_opp(open[k], close[k], r2O[k], r2C[k]))
+    if psp
+        bullPsp := true
+        bool pcp = close[k - 1] > math.max(open[k], close[k])
+        bullPcp := pcp
+        pcpExt := pPl
+        bool show = pcp ? pcpOn : pspOn
+        if show
+            label b = label.new(bar_index - k, low[k], pcp ? "PCP" : "PSP", style = label.style_label_up, color = color.new(pBull, pcp ? 0 : 40), textcolor = color.white, size = size.tiny)
+            array.push(psps, Mark.new(1, pPl, na, b))
+
+// suppression des SMT / PSP / PCP cassés (le prix dépasse l'extrême)
+f_purge(array<Mark> a) =>
+    if array.size(a) > 0
+        for i = array.size(a) - 1 to 0
+            Mark m = array.get(a, i)
+            if m.dir == -1 ? high > m.ext : low < m.ext
+                line.delete(m.ln)
+                label.delete(m.lb)
+                array.remove(a, i)
+    if array.size(a) > 150
+        array.shift(a)
+f_purge(smts)
+f_purge(psps)
+
+// ============================================================================
+// 3. CORRÉLATION
+// ============================================================================
+float c1 = ta.correlation(close, r1C, corrLen)
+float c2 = ta.correlation(close, r2C, corrLen)
+var table ct = table.new(position.top_right, 2, 3, border_width = 1)
+if barstate.islast and corrOn
+    table.cell(ct, 0, 0, "Corrélation (" + str.tostring(corrLen) + ")", text_color = chart.fg_color, bgcolor = color.new(chart.bg_color, 10), text_size = size.small)
+    table.cell(ct, 1, 0, "", bgcolor = color.new(chart.bg_color, 10))
+    table.cell(ct, 0, 1, syminfo.ticker(ref1), text_color = color.new(chart.fg_color, 30), bgcolor = color.new(chart.bg_color, 10), text_size = size.small)
+    table.cell(ct, 1, 1, str.tostring(c1, "0.00"), text_color = c1 >= 0.7 ? smtBull : c1 <= 0.3 ? smtBear : chart.fg_color, bgcolor = color.new(chart.bg_color, 10), text_size = size.small)
+    if use2
+        table.cell(ct, 0, 2, syminfo.ticker(ref2), text_color = color.new(chart.fg_color, 30), bgcolor = color.new(chart.bg_color, 10), text_size = size.small)
+        table.cell(ct, 1, 2, str.tostring(c2, "0.00"), text_color = c2 >= 0.7 ? smtBull : c2 <= 0.3 ? smtBear : chart.fg_color, bgcolor = color.new(chart.bg_color, 10), text_size = size.small)
+
+// ============================================================================
+// 4. SIGNAUX BUY / SELL (ajout CX : affichage façon CX Signal)
+// ============================================================================
+bool  csAfterSweep = (bullPcp and (not sgNeedSmt or bar_index - lastBullSmt <= sgSmtBars)) or (bearPcp and (not sgNeedSmt or bar_index - lastBearSmt <= sgSmtBars))
+int   csDirNow = bullPcp ? 1 : bearPcp ? -1 : 0
+float swExt = pcpExt
+
+type Plan
+    int   dir
+    int   x0
+    int   x1
+    float entry
+    float sl
+    float tp
+    float sigY
+    float res
+    int   status    // 0 en cours, 1 TP, 2 SL, 3 fin
+
+var array<Plan> plans = array.new<Plan>()
+
+// suivi TP / SL des plans en cours (même bougie touchant les deux : SL)
+if array.size(plans) > 0
+    for i = math.max(0, array.size(plans) - 10) to array.size(plans) - 1
+        Plan p = array.get(plans, i)
+        if p.status == 0 and bar_index > p.x0
+            bool hs = p.dir == 1 ? low <= p.sl : high >= p.sl
+            bool ht = p.dir == 1 ? high >= p.tp : low <= p.tp
+            if hs
+                p.status := 2
+                p.res := -1.0
+                p.x1 := bar_index
+                alert("CX SMT " + syminfo.ticker + " : SL touché " + str.tostring(p.sl, format.mintick), alert.freq_once_per_bar_close)
+            else if ht
+                p.status := 1
+                p.res := sgRR
+                p.x1 := bar_index
+                alert("CX SMT " + syminfo.ticker + " : TP atteint " + str.tostring(p.tp, format.mintick), alert.freq_once_per_bar_close)
+            else if bar_index - p.x0 >= sgHorizon
+                p.status := 3
+                p.res := (close - p.entry) * p.dir / math.max(math.abs(p.entry - p.sl), syminfo.mintick)
+                p.x1 := bar_index
+
+bool sigBuy  = sgOn and csAfterSweep and csDirNow == 1 and barstate.isconfirmed
+bool sigSell = sgOn and csAfterSweep and csDirNow == -1 and barstate.isconfirmed
+if sigBuy or sigSell
+    int   d    = sigBuy ? 1 : -1
+    float slP  = swExt - d * sgBufAtr * nz(atr14)
+    float risk = math.abs(close - slP)
+    if risk > 0
+        array.push(plans, Plan.new(d, bar_index, na, close, slP, close + d * sgRR * risk, d == 1 ? low : high, 0.0, 0))
+        if array.size(plans) > 60
+            array.shift(plans)
+        alert("CX SMT " + syminfo.ticker + " : " + (d == 1 ? "BUY " : "SELL ") + str.tostring(close, format.mintick) + " · SL " + str.tostring(slP, format.mintick) + " · TP " + str.tostring(close + d * sgRR * risk, format.mintick), alert.freq_once_per_bar_close)
+
+f_r1(float v) =>
+    str.tostring(math.round(v * 10) / 10)
+
+var array<box>   pBoxes = array.new<box>()
+var array<line>  pLines = array.new<line>()
+var array<label> pLbls  = array.new<label>()
+if barstate.islast
+    for b in pBoxes
+        box.delete(b)
+    for l in pLines
+        line.delete(l)
+    for lb in pLbls
+        label.delete(lb)
+    array.clear(pBoxes)
+    array.clear(pLines)
+    array.clear(pLbls)
+    int tot = array.size(plans)
+    if sgOn and tot > 0
+        if sgPlans > 0
+            for i = math.max(0, tot - sgPlans) to tot - 1
+                Plan p = array.get(plans, i)
+                int x1 = p.x0 + 1
+                int x2 = math.max(p.status == 0 ? bar_index + 6 : p.x1, x1 + 1)
+                array.push(pBoxes, box.new(x1, math.max(p.entry, p.sl), x2, math.min(p.entry, p.sl), border_color = color.new(sgBear, 70), bgcolor = color.new(sgBear, 90)))
+                array.push(pBoxes, box.new(x1, math.max(p.entry, p.tp), x2, math.min(p.entry, p.tp), border_color = color.new(sgBull, 70), bgcolor = color.new(sgBull, 92)))
+                array.push(pLines, line.new(x1, p.entry, x2, p.entry, color = color.new(chart.fg_color, 25)))
+                array.push(pLines, line.new(x1, p.sl, x2, p.sl, color = color.new(sgBear, 20)))
+                array.push(pLines, line.new(x1, p.tp, x2, p.tp, color = color.new(sgBull, 15)))
+                if i == tot - 1
+                    string fin = p.status == 3 ? "  FIN " + (p.res >= 0 ? "+" : "") + f_r1(p.res) + "R" : ""
+                    array.push(pLbls, label.new(x2, p.entry, "ENTRY  " + str.tostring(p.entry, format.mintick) + fin, style = label.style_label_left, color = color.new(chart.bg_color, 20), textcolor = chart.fg_color, size = size.tiny, text_formatting = text.format_bold))
+                    array.push(pLbls, label.new(x2, p.sl, "SL  " + str.tostring(p.sl, format.mintick) + (p.status == 2 ? " ✗" : " (-1R)"), style = label.style_label_left, color = color.new(sgBear, p.status == 2 ? 20 : 82), textcolor = chart.fg_color, size = size.tiny, text_formatting = text.format_bold))
+                    array.push(pLbls, label.new(x2, p.tp, "TP  " + str.tostring(p.tp, format.mintick) + " (" + f_r1(sgRR) + "R)" + (p.status == 1 ? " ✓" : ""), style = label.style_label_left, color = color.new(sgBull, p.status == 1 ? 20 : 84), textcolor = chart.fg_color, size = size.tiny, text_formatting = text.format_bold))
+        if sgTags > 0
+            for i = math.max(0, tot - sgTags) to tot - 1
+                Plan p = array.get(plans, i)
+                string st = p.status == 1 ? " ✓" : p.status == 2 ? " ✗" : p.status == 3 ? " " + (p.res >= 0 ? "+" : "") + f_r1(p.res) + "R" : ""
+                array.push(pLbls, label.new(p.x0, p.sigY, (p.dir == 1 ? "BUY" : "SELL") + st, style = p.dir == 1 ? label.style_label_up : label.style_label_down, color = color.new(p.dir == 1 ? sgBull : sgBear, i == tot - 1 ? 5 : 25), textcolor = #0B0E14, size = size.tiny, text_formatting = text.format_bold))
+
+// ============================================================================
+// ALERTES
+// ============================================================================
+alertcondition(bullSmtNow, "Bullish SMT", "CX SMT : +SMT sur {{ticker}} ({{interval}})")
+alertcondition(bearSmtNow, "Bearish SMT", "CX SMT : -SMT sur {{ticker}} ({{interval}})")
+alertcondition(bullPsp and not bullPcp, "Bullish PSP", "CX SMT : PSP haussier sur {{ticker}} ({{interval}})")
+alertcondition(bullPcp, "Bullish PCP", "CX SMT : PCP haussier sur {{ticker}} ({{interval}})")
+alertcondition(bearPsp and not bearPcp, "Bearish PSP", "CX SMT : PSP baissier sur {{ticker}} ({{interval}})")
+alertcondition(bearPcp, "Bearish PCP", "CX SMT : PCP baissier sur {{ticker}} ({{interval}})")
+alertcondition(sigBuy or sigSell, "Signal BUY / SELL (CX)", "CX SMT : nouveau signal sur {{ticker}} ({{interval}})")

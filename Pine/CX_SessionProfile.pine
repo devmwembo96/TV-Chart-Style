@@ -1,0 +1,379 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// CX Session Liquidity & Profile (Volume / TPO)
+// Reproduction, d'après sa description publique, de « Session & Volume Profile/TPO – Milana Trades »
+// (code d'origine protégé : écriture indépendante).
+//   • Sessions Asia, London, NY AM, NY Lunch, NY PM : boîte du premier au dernier candle, haut → bas,
+//     milieu 50 % optionnel (premium / discount).
+//   • Liquidité : à la fin de la session, son haut et son bas s'étendent à droite jusqu'au premier candle
+//     qui les traverse.
+//   • Profil par session (graphiques 1 à 5 min) :
+//       Volume : bougies 1 min (request.security_lower_tf), poids double dans le corps, lissage léger,
+//                temps passé au prix si pas de volume, value area 70 %, POC le plus lumineux.
+//       TPO    : périodes de longueur auto (profil ≈ 1/3 de la boîte), blocs plus foncés au début,
+//                plus clairs à la fin, lettres A, B, C… sur la dernière session.
+//     Lignes POC / VAH / VAL. Taille des lignes : Auto (~60 lignes, taille ronde) ou ticks par ligne.
+//   • Alertes : début de session, haut / bas de session pris (« Any alert() function call »).
+
+//@version=6
+indicator("CX Session Liquidity & Profile", shorttitle = "CX SessPro", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 500, max_bars_back = 2000)
+
+// ============================================================================
+// 1. SESSIONS
+// ============================================================================
+string G1 = "1. Sessions"
+string tz      = input.string("America/New_York", "Time zone", group = G1)
+bool   s1On    = input.bool(true, "Asia", inline = "s1", group = G1)
+color  s1Col   = input.color(#FF9800, "", inline = "s1", group = G1)
+string s1T     = input.session("2000-0000", "", inline = "s1", group = G1)
+bool   s2On    = input.bool(true, "London", inline = "s2", group = G1)
+color  s2Col   = input.color(#2962FF, "", inline = "s2", group = G1)
+string s2T     = input.session("0200-0500", "", inline = "s2", group = G1)
+bool   s3On    = input.bool(true, "NY AM", inline = "s3", group = G1)
+color  s3Col   = input.color(#9C27B0, "", inline = "s3", group = G1)
+string s3T     = input.session("0930-1100", "", inline = "s3", group = G1)
+bool   s4On    = input.bool(true, "NY Lunch", inline = "s4", group = G1)
+color  s4Col   = input.color(#787B86, "", inline = "s4", group = G1)
+string s4T     = input.session("1200-1300", "", inline = "s4", group = G1)
+bool   s5On    = input.bool(true, "NY PM", inline = "s5", group = G1)
+color  s5Col   = input.color(#00897B, "", inline = "s5", group = G1)
+string s5T     = input.session("1330-1600", "", inline = "s5", group = G1)
+
+string G2 = "2. Session boxes"
+int    boxTr   = input.int(92, "Fill transparency", minval = 0, maxval = 100, group = G2)
+bool   boxBd   = input.bool(true, "Border", group = G2)
+bool   names   = input.bool(true, "Names", group = G2)
+bool   midOn   = input.bool(false, "Midpoint (50 %)", group = G2)
+int    daysShow = input.int(3, "Days to show", minval = 1, maxval = 20, group = G2)
+
+string G3 = "3. Liquidity"
+bool   liqOn   = input.bool(true, "Extend session high / low until taken", group = G3)
+string liqStyIn = input.string("Dashed", "Line style", options = ["Solid", "Dashed", "Dotted"], group = G3)
+
+string G4 = "4. Profile"
+bool   profOn  = input.bool(true, "Show profile", group = G4)
+string profType = input.string("Volume", "Type", options = ["Volume", "TPO"], group = G4)
+bool   pocOn   = input.bool(true, "POC", inline = "pv", group = G4)
+bool   vaOn    = input.bool(true, "VAH / VAL", inline = "pv", group = G4)
+string rowMode = input.string("Auto", "Volume row size", options = ["Auto", "Ticks per row"], group = G4)
+int    rowTicks = input.int(100, "Ticks per row", minval = 1, group = G4)
+bool   tpoLet  = input.bool(true, "TPO letters (latest session)", group = G4)
+int    profSess = input.int(3, "Profiles drawn (latest sessions)", minval = 1, maxval = 10, group = G4)
+
+string G5 = "5. Alerts"
+bool   alStart = input.bool(true, "Session start", group = G5)
+bool   alTaken = input.bool(true, "Session high / low taken", group = G5)
+
+// ============================================================================
+// OUTILS
+// ============================================================================
+string liqSty  = liqStyIn == "Solid" ? line.style_solid : liqStyIn == "Dotted" ? line.style_dotted : line.style_dashed
+bool   intraOk = timeframe.isintraday and timeframe.in_seconds() <= 3600
+bool   profTfOk = timeframe.in_seconds() <= 300
+
+[lO, lH, lL, lC, lV] = request.security_lower_tf(syminfo.tickerid, "1", [open, high, low, close, volume])
+
+type Sess
+    string name
+    color  col
+    int    x0
+    int    x1
+    int    t0
+    float  hi
+    float  lo
+    int    hiBar
+    int    loBar
+    bool   done
+    box    bx
+    line   mid
+    label  lb
+    line   hiLn
+    line   loLn
+    bool   hiOpen
+    bool   loOpen
+    bool   collect
+    array<float> dO
+    array<float> dH
+    array<float> dL
+    array<float> dC
+    array<float> dV
+    array<int>   dX
+    array<box>   pBoxes
+    array<line>  pLines
+
+var array<Sess> sessList = array.new<Sess>()
+
+f_clearProfile(Sess s) =>
+    if not na(s.pBoxes)
+        for b in s.pBoxes
+            box.delete(b)
+        array.clear(s.pBoxes)
+    if not na(s.pLines)
+        for l in s.pLines
+            line.delete(l)
+        array.clear(s.pLines)
+
+f_deleteSess(Sess s) =>
+    f_clearProfile(s)
+    box.delete(s.bx)
+    line.delete(s.mid)
+    label.delete(s.lb)
+    line.delete(s.hiLn)
+    line.delete(s.loLn)
+
+// taille de ligne « ronde » pour ~60 lignes
+f_niceRow(float rng) =>
+    float raw = math.max(rng / 60.0, syminfo.mintick)
+    float mag = math.pow(10, math.floor(math.log10(raw)))
+    float r   = raw / mag
+    float m   = r <= 1 ? 1 : r <= 2 ? 2 : r <= 2.5 ? 2.5 : r <= 5 ? 5 : 10
+    math.max(m * mag, syminfo.mintick)
+
+// --- profil d'une session (Volume ou TPO) ------------------------------------
+f_profile(Sess s, bool latest) =>
+    f_clearProfile(s)
+    int n = array.size(s.dH)
+    float rng = s.hi - s.lo
+    if n > 0 and rng > 0
+        float rs   = rowMode == "Auto" ? f_niceRow(rng) : math.max(rowTicks * syminfo.mintick, syminfo.mintick)
+        float base = math.floor(s.lo / rs) * rs
+        int   nr   = math.min(math.max(int(math.ceil((s.hi - base) / rs)), 1), 150)
+        int   wBars = math.max(s.x1 - s.x0 + 1, 3)
+        int   maxW  = math.max(int(wBars / 3), 1)
+        array<float> prof = array.new<float>(nr, 0.0)
+        // --- TPO : périodes de p bougies du graphique ---
+        int   p      = math.max(int(math.ceil(wBars / float(maxW))), 1)
+        int   nPer   = int(math.ceil(wBars / float(p)))
+        array<int> firstPer = array.new<int>(nr, -1)
+        array<int> cnt1 = array.new<int>(nr, 0)
+        array<int> cnt2 = array.new<int>(nr, 0)
+        array<int> cnt3 = array.new<int>(nr, 0)
+        array<string> lets = array.new<string>(nr, "")
+        if profType == "Volume"
+            float totV = 0.0
+            for k = 0 to n - 1
+                totV += nz(array.get(s.dV, k))
+            bool useTime = totV <= 0
+            for k = 0 to n - 1
+                float h = array.get(s.dH, k)
+                float l = array.get(s.dL, k)
+                float bTop = math.max(array.get(s.dO, k), array.get(s.dC, k))
+                float bBot = math.min(array.get(s.dO, k), array.get(s.dC, k))
+                int r1 = math.max(int(math.floor((l - base) / rs)), 0)
+                int r2 = math.min(int(math.floor((h - base) / rs)), nr - 1)
+                if r2 >= r1
+                    float wSum = 0.0
+                    for r = r1 to r2
+                        float rLo = base + r * rs
+                        float rHi = rLo + rs
+                        wSum += (rHi > bBot and rLo <= bTop) ? 2.0 : 1.0
+                    float v = useTime ? 1.0 : nz(array.get(s.dV, k))
+                    for r = r1 to r2
+                        float rLo = base + r * rs
+                        float rHi = rLo + rs
+                        float w = (rHi > bBot and rLo <= bTop) ? 2.0 : 1.0
+                        array.set(prof, r, array.get(prof, r) + v * w / wSum)
+            // lissage léger (1-2-1)
+            array<float> sm = array.copy(prof)
+            for r = 0 to nr - 1
+                float a = r > 0 ? array.get(prof, r - 1) : array.get(prof, r)
+                float c = r < nr - 1 ? array.get(prof, r + 1) : array.get(prof, r)
+                array.set(sm, r, (a + 2 * array.get(prof, r) + c) / 4.0)
+            prof := sm
+        else
+            // une période ajoute un bloc sur chaque ligne qu'elle a traversée
+            for j = 0 to nPer - 1
+                float pH = na
+                float pL = na
+                for k = 0 to n - 1
+                    int per = int((array.get(s.dX, k) - s.x0) / p)
+                    if per == j
+                        pH := na(pH) ? array.get(s.dH, k) : math.max(pH, array.get(s.dH, k))
+                        pL := na(pL) ? array.get(s.dL, k) : math.min(pL, array.get(s.dL, k))
+                if not na(pH)
+                    int r1 = math.max(int(math.floor((pL - base) / rs)), 0)
+                    int r2 = math.min(int(math.floor((pH - base) / rs)), nr - 1)
+                    for r = r1 to r2
+                        array.set(prof, r, array.get(prof, r) + 1)
+                        int third = int(math.floor(j * 3.0 / math.max(nPer, 1)))
+                        if third == 0
+                            array.set(cnt1, r, array.get(cnt1, r) + 1)
+                        else if third == 1
+                            array.set(cnt2, r, array.get(cnt2, r) + 1)
+                        else
+                            array.set(cnt3, r, array.get(cnt3, r) + 1)
+                        if latest and tpoLet
+                            array.set(lets, r, array.get(lets, r) + str.substring("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", j % 52, j % 52 + 1))
+        // POC et value area 70 %
+        float tot = array.sum(prof)
+        float mx  = array.max(prof)
+        int   poc = array.indexof(prof, mx)
+        int   vaLo = poc
+        int   vaHi = poc
+        float acc = mx
+        while tot > 0 and acc < tot * 0.7 and (vaLo > 0 or vaHi < nr - 1)
+            float up = vaHi < nr - 1 ? array.get(prof, vaHi + 1) : -1.0
+            float dn = vaLo > 0 ? array.get(prof, vaLo - 1) : -1.0
+            if up >= dn
+                vaHi += 1
+                acc += up
+            else
+                vaLo -= 1
+                acc += dn
+        // dessin des lignes du profil, depuis le bord gauche de la boîte
+        if mx > 0
+            for r = 0 to nr - 1
+                float val = array.get(prof, r)
+                if val > 0
+                    float yLo = base + r * rs
+                    float yHi = yLo + rs
+                    bool  inVa = r >= vaLo and r <= vaHi
+                    int   tr = r == poc ? 35 : inVa ? 60 : 82
+                    if profType == "Volume"
+                        int len = math.max(int(math.round(val / mx * maxW)), 1)
+                        array.push(s.pBoxes, box.new(s.x0, yHi, s.x0 + len, yLo, border_color = color.new(s.col, 100), bgcolor = color.new(s.col, tr)))
+                    else
+                        // TPO : blocs du début (foncés), du milieu, de la fin (clairs)
+                        int x = s.x0
+                        box lastB = na
+                        array<int> cs = array.from(array.get(cnt1, r), array.get(cnt2, r), array.get(cnt3, r))
+                        array<int> trs = array.from(math.max(tr - 25, 10), tr, math.min(tr + 10, 92))
+                        for q = 0 to 2
+                            int cq = array.get(cs, q)
+                            if cq > 0
+                                lastB := box.new(x, yHi, x + cq, yLo, border_color = color.new(s.col, 100), bgcolor = color.new(s.col, array.get(trs, q)))
+                                array.push(s.pBoxes, lastB)
+                                x += cq
+                        if latest and tpoLet and not na(lastB)
+                            box.set_text(lastB, array.get(lets, r))
+                            box.set_text_size(lastB, size.auto)
+                            box.set_text_color(lastB, chart.fg_color)
+                            box.set_text_halign(lastB, text.align_right)
+            float ySpan = rs / 2
+            if pocOn
+                array.push(s.pLines, line.new(s.x0, base + poc * rs + ySpan, s.x1, base + poc * rs + ySpan, color = color.new(s.col, 0), width = 2))
+            if vaOn
+                array.push(s.pLines, line.new(s.x0, base + (vaHi + 1) * rs, s.x1, base + (vaHi + 1) * rs, color = color.new(s.col, 30), style = line.style_dotted))
+                array.push(s.pLines, line.new(s.x0, base + vaLo * rs, s.x1, base + vaLo * rs, color = color.new(s.col, 30), style = line.style_dotted))
+
+// --- suivi d'une session -------------------------------------------------------
+f_track(bool on, string name, color col, string sess) =>
+    bool inS = on and intraOk and not na(time(timeframe.period, sess, tz))
+    var Sess cur = na
+    bool started = inS and not inS[1]
+    bool ended   = not inS and inS[1] and not na(cur)
+    Sess fin = na
+    if ended
+        cur.done := true
+        fin := cur
+        cur := na
+    if started
+        bool col0 = profOn and profTfOk and time >= timenow - (daysShow + 1) * 86400000
+        Sess s = Sess.new(name, col, bar_index, bar_index, time, high, low, bar_index, bar_index, false, na, na, na, na, na, false, false, col0,
+             array.new<float>(), array.new<float>(), array.new<float>(), array.new<float>(), array.new<float>(), array.new<int>(), array.new<box>(), array.new<line>())
+        s.bx := box.new(bar_index, high, bar_index, low, border_color = boxBd ? color.new(col, 40) : color.new(col, 100), bgcolor = color.new(col, boxTr))
+        if midOn
+            s.mid := line.new(bar_index, hl2, bar_index, hl2, color = color.new(col, 30), style = line.style_dotted)
+        if names
+            s.lb := label.new(bar_index, high, name, style = label.style_label_lower_left, color = color.new(col, 100), textcolor = col, size = size.tiny)
+        array.push(sessList, s)
+        cur := s
+        if alStart
+            alert("CX Sessions " + syminfo.ticker + " : début de la session " + name, alert.freq_once_per_bar)
+    if inS and not na(cur)
+        if high > cur.hi
+            cur.hi := high
+            cur.hiBar := bar_index
+        if low < cur.lo
+            cur.lo := low
+            cur.loBar := bar_index
+        cur.x1 := bar_index
+        box.set_top(cur.bx, cur.hi)
+        box.set_bottom(cur.bx, cur.lo)
+        box.set_right(cur.bx, bar_index)
+        if not na(cur.mid)
+            float m = (cur.hi + cur.lo) / 2
+            line.set_y1(cur.mid, m)
+            line.set_y2(cur.mid, m)
+            line.set_x2(cur.mid, bar_index)
+        if not na(cur.lb)
+            label.set_y(cur.lb, cur.hi)
+        if cur.collect
+            int nk = array.size(lH)
+            if nk > 0
+                for k = 0 to nk - 1
+                    array.push(cur.dO, array.get(lO, k))
+                    array.push(cur.dH, array.get(lH, k))
+                    array.push(cur.dL, array.get(lL, k))
+                    array.push(cur.dC, array.get(lC, k))
+                    array.push(cur.dV, nz(array.get(lV, k)))
+                    array.push(cur.dX, bar_index)
+            else
+                array.push(cur.dO, open)
+                array.push(cur.dH, high)
+                array.push(cur.dL, low)
+                array.push(cur.dC, close)
+                array.push(cur.dV, nz(volume))
+                array.push(cur.dX, bar_index)
+    [fin, cur]
+
+[f1, c1] = f_track(s1On, "Asia", s1Col, s1T)
+[f2, c2] = f_track(s2On, "London", s2Col, s2T)
+[f3, c3] = f_track(s3On, "NY AM", s3Col, s3T)
+[f4, c4] = f_track(s4On, "NY Lunch", s4Col, s4T)
+[f5, c5] = f_track(s5On, "NY PM", s5Col, s5T)
+
+// fin de session : lignes de liquidité et profil définitif
+f_finish(Sess s) =>
+    if not na(s)
+        if liqOn
+            s.hiLn := line.new(s.hiBar, s.hi, bar_index, s.hi, color = s.col, style = liqSty)
+            s.loLn := line.new(s.loBar, s.lo, bar_index, s.lo, color = s.col, style = liqSty)
+            s.hiOpen := true
+            s.loOpen := true
+
+f_finish(f1)
+f_finish(f2)
+f_finish(f3)
+f_finish(f4)
+f_finish(f5)
+
+// liquidité : la ligne s'arrête sur le premier candle qui la traverse ; ménage des vieux jours
+if array.size(sessList) > 0
+    int cutoff = time - daysShow * 86400000
+    for i = array.size(sessList) - 1 to 0
+        Sess s = array.get(sessList, i)
+        if s.done and s.t0 < cutoff
+            f_deleteSess(s)
+            array.remove(sessList, i)
+            continue
+        if s.done and s.x1 < bar_index
+            if s.hiOpen
+                if high > s.hi
+                    line.set_x2(s.hiLn, bar_index)
+                    s.hiOpen := false
+                    if alTaken
+                        alert("CX Sessions " + syminfo.ticker + " : haut de " + s.name + " pris (" + str.tostring(s.hi, format.mintick) + ")", alert.freq_once_per_bar)
+                else
+                    line.set_x2(s.hiLn, bar_index + 3)
+            if s.loOpen
+                if low < s.lo
+                    line.set_x2(s.loLn, bar_index)
+                    s.loOpen := false
+                    if alTaken
+                        alert("CX Sessions " + syminfo.ticker + " : bas de " + s.name + " pris (" + str.tostring(s.lo, format.mintick) + ")", alert.freq_once_per_bar)
+                else
+                    line.set_x2(s.loLn, bar_index + 3)
+
+// profils : seulement les dernières sessions ; celle en cours se met à jour en direct
+if barstate.islast and profOn and profTfOk and array.size(sessList) > 0
+    int drawn = 0
+    for i = array.size(sessList) - 1 to 0
+        Sess s = array.get(sessList, i)
+        if drawn < profSess and s.collect
+            if not s.done
+                f_profile(s, true)
+            else if array.size(s.pBoxes) == 0
+                f_profile(s, drawn == 0)
+            drawn += 1
+        else
+            f_clearProfile(s)
