@@ -1,0 +1,1450 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// CX Groupe 1 · Liquidité de session (un seul indicateur)
+// Réunit, sans les modifier, les quatre reproductions CX des indicateurs de Milana Trades (descriptions publiques) :
+//   A. CX Key Liquidity Levels & Confirmation (niveaux, sweeps, FVG / IFVG, CISD / MSS, signaux BUY / SELL)
+//   B. CX Session Liquidity & Profile (sessions, liquidité, profil Volume / TPO)
+//   C. CX Average Range Projection (ADR / AWR / AMR)
+//   D. CX SMT Divergence + PSP / PCP (signaux « BUY SMT / SELL SMT »)
+// Chaque partie s'active ou se coupe dans « 0. Modules ». Noms internes préfixés quand deux parties
+// utilisaient le même nom (sp_, ad_, smt_).
+
+//@version=6
+indicator("CX Groupe 1 · Liquidité de session", shorttitle = "CX G1", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 500, max_bars_back = 2000)
+
+string G_MOD = "0. Modules"
+bool modKey  = input.bool(true, "A. Key Liquidity Levels & Confirmation", group = G_MOD)
+bool modSess = input.bool(true, "B. Session Liquidity & Profile", group = G_MOD)
+bool modAdr  = input.bool(true, "C. ADR / AWR / AMR", group = G_MOD)
+bool modSmt  = input.bool(true, "D. SMT Divergence + PSP / PCP", group = G_MOD)
+
+// ############################################################################
+// A. KEY LIQUIDITY LEVELS & CONFIRMATION
+// ############################################################################
+// CX Key Liquidity Levels & Confirmation
+// Reproduction, d'après sa description publique, de « Key liquidity levels & Confirmation – Milana Trades »
+// (code d'origine protégé : écriture indépendante). Ajout CX : affichage des signaux BUY / SELL avec SL et TP.
+//   1. Niveaux : sessions Asia / London / New York, PDH/PDL, PWH/PWL, mois précédent, plus haut / bas historique.
+//      Seules les périodes terminées sont tracées ; niveaux au même prix fusionnés.
+//   2. Sweep : mèche au-delà du niveau, clôture revenue du côté d'origine (sur une ou plusieurs bougies,
+//      dans une courte fenêtre de grâce) ; au-delà trop longtemps = cassure.
+//   3. FVG / IFVG (option UT supérieure) : toutes, ou seulement la première après un sweep.
+//   4. CISD (corps) / MSS (mèche) : clôture au-delà d'un swing ; toutes, ou seulement la première après un sweep.
+//   5. (CX) Signal : premier CISD / MSS de retournement après un sweep → BUY / SELL, SL derrière le sweep, TP en R.
+
+
+// ============================================================================
+// RÉGLAGES
+// ============================================================================
+string G_LV = "Levels"
+string tz       = input.string("America/New_York", "Timezone", group = G_LV)
+bool   showAsia = input.bool(true, "Asia", inline = "as", group = G_LV)
+color  colAsia  = input.color(#FF9800, "", inline = "as", group = G_LV)
+string sesAsia  = input.session("2000-0000", "", inline = "as", group = G_LV)
+bool   showLon  = input.bool(true, "London", inline = "lo", group = G_LV)
+color  colLon   = input.color(#2962FF, "", inline = "lo", group = G_LV)
+string sesLon   = input.session("0200-0500", "", inline = "lo", group = G_LV)
+bool   showNy   = input.bool(true, "New York", inline = "ny", group = G_LV)
+color  colNy    = input.color(#9C27B0, "", inline = "ny", group = G_LV)
+string sesNy    = input.session("0930-1600", "", inline = "ny", group = G_LV)
+bool   showD    = input.bool(true, "PDH / PDL", inline = "d", group = G_LV)
+color  colD     = input.color(#4CAF50, "", inline = "d", group = G_LV)
+bool   showW    = input.bool(true, "PWH / PWL", inline = "w", group = G_LV)
+color  colW     = input.color(#00BCD4, "", inline = "w", group = G_LV)
+bool   showM    = input.bool(true, "PMH / PML", inline = "m", group = G_LV)
+color  colM     = input.color(#E91E63, "", inline = "m", group = G_LV)
+bool   showAT   = input.bool(true, "ATH / ATL", inline = "at", group = G_LV)
+color  colAT    = input.color(#FFC107, "", inline = "at", group = G_LV)
+
+string G_LL = "Lines & Labels"
+string hier     = input.string("Tiered", "Hierarchy", options = ["Tiered", "Flat"], group = G_LL, tooltip = "Tiered : les niveaux importants (semaine, mois, historique) plus épais et plus opaques que les sessions.")
+string lStyleIn = input.string("Solid", "Line style", options = ["Solid", "Dashed", "Dotted"], group = G_LL)
+int    lWidth   = input.int(1, "Line width", minval = 1, maxval = 4, group = G_LL)
+bool   extUnbr  = input.bool(true, "Extend unbroken levels", group = G_LL)
+string lblPos   = input.string("Right", "Label placement", options = ["Right", "Left", "None"], group = G_LL)
+string lblSzIn  = input.string("Tiny", "Label size", options = ["Tiny", "Small", "Normal"], group = G_LL)
+
+string G_SW = "Liquidity Sweeps"
+string swMarker = input.string("Box", "Sweep marker", options = ["Box", "Wick", "Candle", "None"], group = G_SW, tooltip = "None : le moteur des sweeps et tout ce qui en dépend (FVG / CISD après sweep, signaux) est coupé.")
+int    grace    = input.int(3, "Grace window (bars)", minval = 0, maxval = 20, group = G_SW, tooltip = "Bougies pendant lesquelles le prix peut clôturer au-delà du niveau puis revenir : c'est encore un sweep. Au-delà : cassure.")
+
+string G_FV = "FVG / IFVG"
+bool   fvOn     = input.bool(true, "Show FVG / IFVG", group = G_FV)
+string fvMode   = input.string("FVG", "Display mode", options = ["FVG", "IFVG"], group = G_FV)
+string fvTf     = input.timeframe("", "Timeframe", group = G_FV)
+string fvShown  = input.string("Only First After Sweep", "Zones shown", options = ["Only First After Sweep", "All"], group = G_FV)
+float  fvMinAtr = input.float(0.0, "Min gap size (× ATR 14)", minval = 0.0, step = 0.05, group = G_FV)
+string fvInval  = input.string("Close", "Invalidation", options = ["Close", "Wick"], group = G_FV)
+bool   fvLbl    = input.bool(true, "Labels", group = G_FV)
+bool   fvHist   = input.bool(false, "Keep mitigated zones (faded history)", group = G_FV)
+string G_FC = "FVG / IFVG Colors"
+color  fvBull   = input.color(color.new(#089981, 80), "Bullish", inline = "fc", group = G_FC)
+color  fvBear   = input.color(color.new(#F23645, 80), "Bearish", inline = "fc", group = G_FC)
+
+string G_CS = "CISD / MSS"
+bool   csOn     = input.bool(true, "Show CISD / MSS", group = G_CS)
+string csShown  = input.string("Only First After Sweep", "Breaks shown", options = ["Only First After Sweep", "All"], group = G_CS)
+string csConf   = input.string("Body (CISD)", "Confirmation", options = ["Body (CISD)", "Wick (MSS)"], group = G_CS)
+int    csLen    = input.int(3, "Swing sensitivity", minval = 1, maxval = 20, group = G_CS)
+string csStyIn  = input.string("Dashed", "Line style", options = ["Solid", "Dashed", "Dotted"], group = G_CS)
+color  csBull   = input.color(#089981, "Bullish", inline = "cc", group = G_CS)
+color  csBear   = input.color(#F23645, "Bearish", inline = "cc", group = G_CS)
+
+string G_SG = "Signaux BUY / SELL (ajout CX)"
+bool   sgOn     = input.bool(true, "Afficher les signaux", group = G_SG, tooltip = "Signal = premier CISD / MSS de retournement après un sweep. Entrée à la clôture, SL derrière l'extrême du sweep.")
+float  sgBufAtr = input.float(0.1, "Marge du SL (× ATR 14)", minval = 0.0, step = 0.05, group = G_SG)
+float  sgRR     = input.float(2.0, "TP (× risque)", minval = 0.5, step = 0.5, group = G_SG)
+int    sgHorizon = input.int(100, "Fin du plan sans TP ni SL (bougies)", minval = 5, group = G_SG)
+int    sgPlans  = input.int(3, "Plans de trade dessinés", minval = 0, maxval = 20, group = G_SG)
+int    sgTags   = input.int(6, "Étiquettes BUY / SELL", minval = 0, maxval = 50, group = G_SG)
+color  sgBull   = input.color(#00E6A8, "Haussier / TP", inline = "sg", group = G_SG)
+color  sgBear   = input.color(#FF3B69, "Baissier / SL", inline = "sg", group = G_SG)
+
+// ============================================================================
+// OUTILS
+// ============================================================================
+string lStyle  = lStyleIn == "Dashed" ? line.style_dashed : lStyleIn == "Dotted" ? line.style_dotted : line.style_solid
+string csStyle = csStyIn == "Dashed" ? line.style_dashed : csStyIn == "Dotted" ? line.style_dotted : line.style_solid
+string lblSz   = lblSzIn == "Small" ? size.small : lblSzIn == "Normal" ? size.normal : size.tiny
+float  atr14   = ta.atr(14)
+bool   sweepOn = modKey and swMarker != "None"
+
+type Lvl
+    float  price
+    bool   isHigh
+    int    tier          // 1 session, 2 jour, 3 semaine, 4 mois, 5 historique
+    string name
+    color  col
+    int    x0
+    line   ln
+    label  lb
+    int    beyond        // bougies clôturées au-delà (poussée en cours)
+    int    pushStart
+    float  ext
+    int    extBar
+
+var array<Lvl> lvls = array.new<Lvl>()
+
+f_lvlStyle(int tier) =>
+    int   w  = hier == "Tiered" ? (tier >= 3 ? lWidth + 1 : lWidth) : lWidth
+    int   tr = hier == "Tiered" ? (tier == 1 ? 45 : tier == 2 ? 20 : 0) : 15
+    [w, tr]
+
+// nouveau niveau (ou fusion avec un niveau actif au même prix)
+f_addLevel(float price, bool isHigh, int tier, string name, color col, int x0) =>
+    bool merged = false
+    if array.size(lvls) > 0
+        for i = 0 to array.size(lvls) - 1
+            Lvl o = array.get(lvls, i)
+            if o.isHigh == isHigh and math.abs(o.price - price) <= syminfo.mintick
+                o.name := o.name + " · " + name
+                if tier > o.tier
+                    o.tier := tier
+                    o.col  := col
+                    [w, tr] = f_lvlStyle(tier)
+                    line.set_width(o.ln, w)
+                    line.set_color(o.ln, color.new(col, tr))
+                if not na(o.lb)
+                    label.set_text(o.lb, o.name)
+                merged := true
+                break
+    if not merged and not na(price)
+        [w, tr] = f_lvlStyle(tier)
+        line ln = line.new(x0, price, bar_index, price, color = color.new(col, tr), width = w, style = lStyle)
+        label lb = lblPos == "None" ? na : label.new(lblPos == "Right" ? bar_index : x0, price, name, style = lblPos == "Right" ? label.style_label_left : label.style_label_right, color = color.new(color.black, 100), textcolor = color.new(col, tr), size = lblSz)
+        array.push(lvls, Lvl.new(price, isHigh, tier, name, col, x0, ln, lb, 0, na, na, na))
+        if array.size(lvls) > 150
+            array.shift(lvls)
+
+// session : [terminée, haut, bas, bougie de départ]
+f_sess(string sess) =>
+    bool inS = not na(time(timeframe.period, sess, tz))
+    var float hi = na
+    var float lo = na
+    var int   st = na
+    bool  ended = false
+    float eh = na
+    float el = na
+    int   es = na
+    if not inS and inS[1] and not na(hi)
+        ended := true
+        eh := hi
+        el := lo
+        es := st
+    if inS and not inS[1]
+        hi := high
+        lo := low
+        st := bar_index
+    else if inS
+        hi := math.max(hi, high)
+        lo := math.min(lo, low)
+    [ended, eh, el, es]
+
+// période (jour / semaine / mois) terminée : [terminée, haut, bas, bougie de départ]
+f_period(simple string tf) =>
+    bool chg = timeframe.change(tf)
+    var float hi = na
+    var float lo = na
+    var int   st = na
+    bool  ended = false
+    float eh = na
+    float el = na
+    int   es = na
+    if chg and not na(hi)
+        ended := true
+        eh := hi
+        el := lo
+        es := st
+    if chg or na(hi)
+        hi := high
+        lo := low
+        st := bar_index
+    else
+        hi := math.max(hi, high)
+        lo := math.min(lo, low)
+    [ended, eh, el, es]
+
+// ============================================================================
+// 1. NIVEAUX
+// ============================================================================
+bool intra = timeframe.isintraday and modKey
+[aEnd, aH, aL, aS] = f_sess(sesAsia)
+[lEnd, lH, lL, lS] = f_sess(sesLon)
+[nEnd, nH, nL, nS] = f_sess(sesNy)
+[dEnd, dH, dL, dS] = f_period("D")
+[wEnd, wH, wL, wS] = f_period("W")
+[mEnd, mH, mL, mS] = f_period("M")
+
+if intra and showAsia and aEnd
+    f_addLevel(aH, true, 1, "Asia H", colAsia, aS)
+    f_addLevel(aL, false, 1, "Asia L", colAsia, aS)
+if intra and showLon and lEnd
+    f_addLevel(lH, true, 1, "London H", colLon, lS)
+    f_addLevel(lL, false, 1, "London L", colLon, lS)
+if intra and showNy and nEnd
+    f_addLevel(nH, true, 1, "NY H", colNy, nS)
+    f_addLevel(nL, false, 1, "NY L", colNy, nS)
+if modKey and showD and dEnd and timeframe.in_seconds() < 86400
+    f_addLevel(dH, true, 2, "PDH", colD, dS)
+    f_addLevel(dL, false, 2, "PDL", colD, dS)
+if modKey and showW and wEnd and timeframe.in_seconds() < 604800
+    f_addLevel(wH, true, 3, "PWH", colW, wS)
+    f_addLevel(wL, false, 3, "PWL", colW, wS)
+if modKey and showM and mEnd and not timeframe.ismonthly
+    f_addLevel(mH, true, 4, "PMH", colM, mS)
+    f_addLevel(mL, false, 4, "PML", colM, mS)
+
+// plus haut / plus bas historique : swing (5/5) au-dessus de tout ce qui précède
+float atPh     = ta.pivothigh(high, 5, 5)
+float atPl     = ta.pivotlow(low, 5, 5)
+float maxPrior = ta.max(high)[6]
+float minPrior = ta.min(low)[6]
+if modKey and showAT and not na(atPh) and (na(maxPrior) or atPh > maxPrior)
+    f_addLevel(atPh, true, 5, "ATH", colAT, bar_index - 5)
+if modKey and showAT and not na(atPl) and (na(minPrior) or atPl < minPrior)
+    f_addLevel(atPl, false, 5, "ATL", colAT, bar_index - 5)
+
+// ============================================================================
+// 2. SWEEPS (moteur commun)
+// ============================================================================
+var int   swDir   = 0          // -1 : un haut a été pris (réaction baissière attendue), 1 : un bas
+var float swLvl   = na
+var float swExt   = na
+var int   swBar   = na
+var color swCol   = na
+var int   swTier  = 0
+bool  sweepNow = false
+color candleCol = na
+
+if array.size(lvls) > 0
+    for i = array.size(lvls) - 1 to 0
+        Lvl v = array.get(lvls, i)
+        if v.x0 >= bar_index
+            continue
+        bool beyondHigh = v.isHigh and high > v.price
+        bool beyondLow  = not v.isHigh and low < v.price
+        bool closedBack = v.isHigh ? close <= v.price : close >= v.price
+        bool done  = false
+        bool swept = false
+        if v.beyond == 0
+            if beyondHigh or beyondLow
+                v.pushStart := bar_index
+                v.ext       := v.isHigh ? high : low
+                v.extBar    := bar_index
+                if closedBack
+                    swept := true
+                else
+                    v.beyond := 1
+        else
+            if v.isHigh ? high > v.ext : low < v.ext
+                v.ext    := v.isHigh ? high : low
+                v.extBar := bar_index
+            if closedBack
+                swept := true
+            else
+                v.beyond += 1
+                if v.beyond > grace
+                    done := true                  // cassure franche
+        if swept or done
+            int xEnd = done ? v.pushStart : bar_index
+            line.set_x2(v.ln, xEnd)
+            if not na(v.lb) and lblPos == "Right"
+                label.set_x(v.lb, xEnd)
+            if done
+                line.set_color(v.ln, color.new(v.col, 70))
+        if swept and sweepOn
+            sweepNow := true
+            if swMarker == "Box"
+                box.new(v.pushStart, math.max(v.price, v.ext), bar_index, math.min(v.price, v.ext), border_color = color.new(v.col, 40), bgcolor = color.new(v.col, 80))
+            else if swMarker == "Wick"
+                line.new(v.extBar, v.price, v.extBar, v.ext, color = v.col, width = 4)
+            else if swMarker == "Candle"
+                candleCol := v.col
+            // le sweep du niveau le plus important prime
+            if na(swBar) or swBar != bar_index or v.tier >= swTier
+                swTier := v.tier
+                swDir := v.isHigh ? -1 : 1
+                swLvl := v.price
+                swExt := v.ext
+                swBar := bar_index
+                swCol := v.col
+        if swept or done
+            array.remove(lvls, i)
+        else if extUnbr
+            line.set_x2(v.ln, bar_index + 3)
+            if not na(v.lb) and lblPos == "Right"
+                label.set_x(v.lb, bar_index + 3)
+
+barcolor(swMarker == "Candle" and sweepNow ? candleCol : na, title = "Sweep candle")
+
+// ============================================================================
+// 3. FVG / IFVG
+// ============================================================================
+type Gap
+    float top
+    float bot
+    int   dir           // 1 gap haussier, -1 gap baissier
+    int   tLeft
+    bool  inverted
+    box   bx
+    bool  tracked
+    float armLvl
+    int   armDir
+
+var array<Gap> gaps = array.new<Gap>()
+var bool fvArmed  = false      // en attente de la première zone après le dernier sweep
+var bool fvgFirst = false
+var bool ifvgFirst = false
+fvgFirst  := false
+ifvgFirst := false
+
+bool  useHtf = fvTf != "" and timeframe.in_seconds(fvTf) > timeframe.in_seconds()
+[hH2, hL2, hH0, hL0, hC1, hT2] = request.security(syminfo.tickerid, fvTf == "" ? timeframe.period : fvTf, [high[3], low[3], high[1], low[1], close[2], time[3]], lookahead = barmerge.lookahead_on)
+bool  htfNew  = useHtf and timeframe.change(fvTf)
+float gH2 = useHtf ? hH2 : high[2]
+float gL2 = useHtf ? hL2 : low[2]
+float gH0 = useHtf ? hH0 : high
+float gL0 = useHtf ? hL0 : low
+float gC1 = useHtf ? hC1 : close[1]
+int   gT2 = useHtf ? hT2 : time[2]
+bool  gNewBar = useHtf ? htfNew : true
+bool  bullGap = modKey and fvOn and gNewBar and gL0 > gH2 and gC1 > gH2 and (gL0 - gH2) >= fvMinAtr * nz(atr14)
+bool  bearGap = modKey and fvOn and gNewBar and gH0 < gL2 and gC1 < gL2 and (gL2 - gH0) >= fvMinAtr * nz(atr14)
+
+if sweepOn and swBar == bar_index
+    fvArmed := true
+
+f_drawGap(Gap g, int dir, string txt, color c) =>
+    g.bx := box.new(g.tLeft, g.top, time, g.bot, xloc = xloc.bar_time, border_color = color.new(c, 40), bgcolor = color.new(c, 80), text = fvLbl ? txt : "", text_color = color.new(c, 0), text_size = size.tiny, text_halign = text.align_right)
+
+if bullGap or bearGap
+    Gap g = Gap.new(bullGap ? gL0 : gL2, bullGap ? gH2 : gH0, bullGap ? 1 : -1, gT2, false, na, false, na, 0)
+    if fvMode == "FVG"
+        if fvShown == "All"
+            f_drawGap(g, g.dir, "FVG", g.dir == 1 ? fvBull : fvBear)
+        else if fvArmed and sweepOn and g.dir == swDir
+            g.tracked := true
+            g.armLvl  := swLvl
+            g.armDir  := swDir
+            f_drawGap(g, g.dir, "FVG", swCol)
+            fvArmed  := false
+            fvgFirst := true
+    array.push(gaps, g)
+    if array.size(gaps) > 80
+        Gap o = array.shift(gaps)
+        if not fvHist
+            box.delete(o.bx)
+
+// suivi : inversion (IFVG), invalidation, extension
+if array.size(gaps) > 0
+    for i = array.size(gaps) - 1 to 0
+        Gap g = array.get(gaps, i)
+        if (bullGap or bearGap) and i == array.size(gaps) - 1
+            continue                                   // gap formé sur cette bougie
+        bool drawn = not na(g.bx)
+        // un corps clôture à travers le gap : inversion
+        bool invBear = not g.inverted and g.dir == 1 and close < g.bot
+        bool invBull = not g.inverted and g.dir == -1 and close > g.top
+        if fvMode == "IFVG" and (invBear or invBull)
+            g.inverted := true
+            int nd = invBear ? -1 : 1
+            if fvShown == "All"
+                f_drawGap(g, nd, "IFVG", nd == 1 ? fvBull : fvBear)
+                drawn := true
+            else if fvArmed and sweepOn and nd == swDir
+                g.tracked := true
+                g.armLvl  := swLvl
+                g.armDir  := swDir
+                f_drawGap(g, nd, "IFVG", swCol)
+                drawn := true
+                fvArmed   := false
+                ifvgFirst := true
+            continue
+        if not drawn
+            if invBear or invBull or g.inverted
+                array.remove(gaps, i)              // gap jamais affiché et déjà traversé : plus utile
+            continue
+        // invalidation : zone suivie → clôture au-delà du niveau qui l'a armée ; sinon remplissage du gap
+        int  zDir  = fvMode == "IFVG" ? -g.dir : g.dir
+        bool armBk = g.tracked and (g.armDir == -1 ? close > g.armLvl : close < g.armLvl)
+        bool mitig = zDir == 1 ? (fvInval == "Close" ? close < g.bot : low < g.bot) : (fvInval == "Close" ? close > g.top : high > g.top)
+        if armBk or mitig
+            box.set_right(g.bx, time)
+            if fvHist
+                box.set_bgcolor(g.bx, color.new(color.gray, 92))
+                box.set_border_color(g.bx, color.new(color.gray, 80))
+                box.set_text_color(g.bx, color.new(color.gray, 60))
+            else
+                box.delete(g.bx)
+            array.remove(gaps, i)
+        else
+            box.set_right(g.bx, time + 3 * (time - time[1]))
+
+// ============================================================================
+// 4. CISD / MSS
+// ============================================================================
+float cPh = ta.pivothigh(high, csLen, csLen)
+float cPl = ta.pivotlow(low, csLen, csLen)
+bool  useBody = csConf == "Body (CISD)"
+var float sHiLvl = na
+var int   sHiBar = na
+var float sLoLvl = na
+var int   sLoBar = na
+var int   delivery = 0
+var bool  csArmed = false
+var int   csArmDir = 0
+bool  csAfterSweep = false
+int   csDirNow = 0
+
+if not na(cPh)
+    sHiLvl := useBody ? math.max(open[csLen], close[csLen]) : high[csLen]
+    sHiBar := bar_index - csLen
+if not na(cPl)
+    sLoLvl := useBody ? math.min(open[csLen], close[csLen]) : low[csLen]
+    sLoBar := bar_index - csLen
+if sweepOn and swBar == bar_index
+    csArmed  := true
+    csArmDir := swDir
+
+f_break(int x1, float y, int dir) =>
+    color c = dir == 1 ? csBull : csBear
+    line.new(x1, y, bar_index, y, color = c, style = csStyle)
+    label.new(math.round((x1 + bar_index) / 2), y, useBody ? "CISD" : "MSS", style = dir == 1 ? label.style_label_down : label.style_label_up, color = color.new(c, 100), textcolor = c, size = size.tiny)
+
+int brk = 0
+int brkX = na
+float brkY = na
+if not na(sHiLvl) and close > sHiLvl
+    brk := 1
+    brkX := sHiBar
+    brkY := sHiLvl
+    sHiLvl := na
+else if not na(sLoLvl) and close < sLoLvl
+    brk := -1
+    brkX := sLoBar
+    brkY := sLoLvl
+    sLoLvl := na
+if brk != 0
+    bool tied = csArmed and sweepOn and brk == csArmDir
+    if tied
+        csAfterSweep := true
+        csDirNow := brk
+        csArmed  := false
+    if csOn and modKey
+        if csShown == "All" and brk != delivery
+            f_break(brkX, brkY, brk)
+        else if csShown == "Only First After Sweep" and tied
+            f_break(brkX, brkY, brk)
+    delivery := brk
+
+// ============================================================================
+// 5. SIGNAUX BUY / SELL (ajout CX : affichage façon CX Signal)
+// ============================================================================
+type Plan
+    int   dir
+    int   x0
+    int   x1
+    float entry
+    float sl
+    float tp
+    float sigY
+    float res
+    int   status    // 0 en cours, 1 TP, 2 SL, 3 fin
+
+var array<Plan> plans = array.new<Plan>()
+
+// suivi TP / SL des plans en cours (même bougie touchant les deux : SL)
+if array.size(plans) > 0
+    for i = math.max(0, array.size(plans) - 10) to array.size(plans) - 1
+        Plan p = array.get(plans, i)
+        if p.status == 0 and bar_index > p.x0
+            bool hs = p.dir == 1 ? low <= p.sl : high >= p.sl
+            bool ht = p.dir == 1 ? high >= p.tp : low <= p.tp
+            if hs
+                p.status := 2
+                p.res := -1.0
+                p.x1 := bar_index
+                alert("CX KeyLiq " + syminfo.ticker + " : SL touché " + str.tostring(p.sl, format.mintick), alert.freq_once_per_bar_close)
+            else if ht
+                p.status := 1
+                p.res := sgRR
+                p.x1 := bar_index
+                alert("CX KeyLiq " + syminfo.ticker + " : TP atteint " + str.tostring(p.tp, format.mintick), alert.freq_once_per_bar_close)
+            else if bar_index - p.x0 >= sgHorizon
+                p.status := 3
+                p.res := (close - p.entry) * p.dir / math.max(math.abs(p.entry - p.sl), syminfo.mintick)
+                p.x1 := bar_index
+
+bool sigBuy  = modKey and sgOn and csAfterSweep and csDirNow == 1 and barstate.isconfirmed
+bool sigSell = modKey and sgOn and csAfterSweep and csDirNow == -1 and barstate.isconfirmed
+if sigBuy or sigSell
+    int   d    = sigBuy ? 1 : -1
+    float slP  = swExt - d * sgBufAtr * nz(atr14)
+    float risk = math.abs(close - slP)
+    if risk > 0
+        array.push(plans, Plan.new(d, bar_index, na, close, slP, close + d * sgRR * risk, d == 1 ? low : high, 0.0, 0))
+        if array.size(plans) > 60
+            array.shift(plans)
+        alert("CX KeyLiq " + syminfo.ticker + " : " + (d == 1 ? "BUY " : "SELL ") + str.tostring(close, format.mintick) + " · SL " + str.tostring(slP, format.mintick) + " · TP " + str.tostring(close + d * sgRR * risk, format.mintick), alert.freq_once_per_bar_close)
+
+f_r1(float v) =>
+    str.tostring(math.round(v * 10) / 10)
+
+var array<box>   pBoxes = array.new<box>()
+var array<line>  pLines = array.new<line>()
+var array<label> pLbls  = array.new<label>()
+if barstate.islast
+    for b in pBoxes
+        box.delete(b)
+    for l in pLines
+        line.delete(l)
+    for lb in pLbls
+        label.delete(lb)
+    array.clear(pBoxes)
+    array.clear(pLines)
+    array.clear(pLbls)
+    int tot = array.size(plans)
+    if modKey and sgOn and tot > 0
+        if sgPlans > 0
+            for i = math.max(0, tot - sgPlans) to tot - 1
+                Plan p = array.get(plans, i)
+                int x1 = p.x0 + 1
+                int x2 = math.max(p.status == 0 ? bar_index + 6 : p.x1, x1 + 1)
+                array.push(pBoxes, box.new(x1, math.max(p.entry, p.sl), x2, math.min(p.entry, p.sl), border_color = color.new(sgBear, 70), bgcolor = color.new(sgBear, 90)))
+                array.push(pBoxes, box.new(x1, math.max(p.entry, p.tp), x2, math.min(p.entry, p.tp), border_color = color.new(sgBull, 70), bgcolor = color.new(sgBull, 92)))
+                array.push(pLines, line.new(x1, p.entry, x2, p.entry, color = color.new(chart.fg_color, 25)))
+                array.push(pLines, line.new(x1, p.sl, x2, p.sl, color = color.new(sgBear, 20)))
+                array.push(pLines, line.new(x1, p.tp, x2, p.tp, color = color.new(sgBull, 15)))
+                if i == tot - 1
+                    string fin = p.status == 3 ? "  FIN " + (p.res >= 0 ? "+" : "") + f_r1(p.res) + "R" : ""
+                    array.push(pLbls, label.new(x2, p.entry, "ENTRY  " + str.tostring(p.entry, format.mintick) + fin, style = label.style_label_left, color = color.new(chart.bg_color, 20), textcolor = chart.fg_color, size = size.tiny, text_formatting = text.format_bold))
+                    array.push(pLbls, label.new(x2, p.sl, "SL  " + str.tostring(p.sl, format.mintick) + (p.status == 2 ? " ✗" : " (-1R)"), style = label.style_label_left, color = color.new(sgBear, p.status == 2 ? 20 : 82), textcolor = chart.fg_color, size = size.tiny, text_formatting = text.format_bold))
+                    array.push(pLbls, label.new(x2, p.tp, "TP  " + str.tostring(p.tp, format.mintick) + " (" + f_r1(sgRR) + "R)" + (p.status == 1 ? " ✓" : ""), style = label.style_label_left, color = color.new(sgBull, p.status == 1 ? 20 : 84), textcolor = chart.fg_color, size = size.tiny, text_formatting = text.format_bold))
+        if sgTags > 0
+            for i = math.max(0, tot - sgTags) to tot - 1
+                Plan p = array.get(plans, i)
+                string st = p.status == 1 ? " ✓" : p.status == 2 ? " ✗" : p.status == 3 ? " " + (p.res >= 0 ? "+" : "") + f_r1(p.res) + "R" : ""
+                array.push(pLbls, label.new(p.x0, p.sigY, (p.dir == 1 ? "BUY" : "SELL") + st, style = p.dir == 1 ? label.style_label_up : label.style_label_down, color = color.new(p.dir == 1 ? sgBull : sgBear, i == tot - 1 ? 5 : 25), textcolor = #0B0E14, size = size.tiny, text_formatting = text.format_bold))
+
+// ============================================================================
+// ALERTES
+// ============================================================================
+alertcondition(sweepOn and sweepNow, "Key Liquidity Sweep", "CX KeyLiq : sweep d'un niveau de liquidité sur {{ticker}} ({{interval}})")
+alertcondition(fvgFirst, "First FVG After Sweep", "CX KeyLiq : première FVG après sweep sur {{ticker}} ({{interval}})")
+alertcondition(ifvgFirst, "First IFVG After Sweep", "CX KeyLiq : première IFVG après sweep sur {{ticker}} ({{interval}})")
+alertcondition(csAfterSweep, "CISD/MSS After Sweep", "CX KeyLiq : CISD / MSS après sweep sur {{ticker}} ({{interval}})")
+alertcondition(sigBuy or sigSell, "Signal BUY / SELL (CX)", "CX KeyLiq : nouveau signal sur {{ticker}} ({{interval}})")
+
+// ############################################################################
+// B. SESSION LIQUIDITY & PROFILE
+// ############################################################################
+// CX Session Liquidity & Profile (Volume / TPO)
+// Reproduction, d'après sa description publique, de « Session & Volume Profile/TPO – Milana Trades »
+// (code d'origine protégé : écriture indépendante).
+//   • Sessions Asia, London, NY AM, NY Lunch, NY PM : boîte du premier au dernier candle, haut → bas,
+//     milieu 50 % optionnel (premium / discount).
+//   • Liquidité : à la fin de la session, son haut et son bas s'étendent à droite jusqu'au premier candle
+//     qui les traverse.
+//   • Profil par session (graphiques 1 à 5 min) :
+//       Volume : bougies 1 min (request.security_lower_tf), poids double dans le corps, lissage léger,
+//                temps passé au prix si pas de volume, value area 70 %, POC le plus lumineux.
+//       TPO    : périodes de longueur auto (profil ≈ 1/3 de la boîte), blocs plus foncés au début,
+//                plus clairs à la fin, lettres A, B, C… sur la dernière session.
+//     Lignes POC / VAH / VAL. Taille des lignes : Auto (~60 lignes, taille ronde) ou ticks par ligne.
+//   • Alertes : début de session, haut / bas de session pris (« Any alert() function call »).
+
+
+// ============================================================================
+// 1. SESSIONS
+// ============================================================================
+string G1 = "1. Sessions"
+string sp_tz      = input.string("America/New_York", "Time zone", group = G1)
+bool   s1On    = input.bool(true, "Asia", inline = "s1", group = G1)
+color  s1Col   = input.color(#FF9800, "", inline = "s1", group = G1)
+string s1T     = input.session("2000-0000", "", inline = "s1", group = G1)
+bool   s2On    = input.bool(true, "London", inline = "s2", group = G1)
+color  s2Col   = input.color(#2962FF, "", inline = "s2", group = G1)
+string s2T     = input.session("0200-0500", "", inline = "s2", group = G1)
+bool   s3On    = input.bool(true, "NY AM", inline = "s3", group = G1)
+color  s3Col   = input.color(#9C27B0, "", inline = "s3", group = G1)
+string s3T     = input.session("0930-1100", "", inline = "s3", group = G1)
+bool   s4On    = input.bool(true, "NY Lunch", inline = "s4", group = G1)
+color  s4Col   = input.color(#787B86, "", inline = "s4", group = G1)
+string s4T     = input.session("1200-1300", "", inline = "s4", group = G1)
+bool   s5On    = input.bool(true, "NY PM", inline = "s5", group = G1)
+color  s5Col   = input.color(#00897B, "", inline = "s5", group = G1)
+string s5T     = input.session("1330-1600", "", inline = "s5", group = G1)
+
+string G2 = "2. Session boxes"
+int    boxTr   = input.int(92, "Fill transparency", minval = 0, maxval = 100, group = G2)
+bool   boxBd   = input.bool(true, "Border", group = G2)
+bool   names   = input.bool(true, "Names", group = G2)
+bool   midOn   = input.bool(false, "Midpoint (50 %)", group = G2)
+int    daysShow = input.int(3, "Days to show", minval = 1, maxval = 20, group = G2)
+
+string G3 = "3. Liquidity"
+bool   liqOn   = input.bool(true, "Extend session high / low until taken", group = G3)
+string liqStyIn = input.string("Dashed", "Line style", options = ["Solid", "Dashed", "Dotted"], group = G3)
+
+string G4 = "4. Profile"
+bool   profOn  = input.bool(true, "Show profile", group = G4)
+string profType = input.string("Volume", "Type", options = ["Volume", "TPO"], group = G4)
+bool   pocOn   = input.bool(true, "POC", inline = "pv", group = G4)
+bool   vaOn    = input.bool(true, "VAH / VAL", inline = "pv", group = G4)
+string rowMode = input.string("Auto", "Volume row size", options = ["Auto", "Ticks per row"], group = G4)
+int    rowTicks = input.int(100, "Ticks per row", minval = 1, group = G4)
+bool   tpoLet  = input.bool(true, "TPO letters (latest session)", group = G4)
+int    profSess = input.int(3, "Profiles drawn (latest sessions)", minval = 1, maxval = 10, group = G4)
+
+string G5 = "5. Alerts"
+bool   alStart = input.bool(true, "Session start", group = G5)
+bool   alTaken = input.bool(true, "Session high / low taken", group = G5)
+
+// ============================================================================
+// OUTILS
+// ============================================================================
+string liqSty  = liqStyIn == "Solid" ? line.style_solid : liqStyIn == "Dotted" ? line.style_dotted : line.style_dashed
+bool   intraOk = modSess and timeframe.isintraday and timeframe.in_seconds() <= 3600
+bool   profTfOk = timeframe.in_seconds() <= 300
+
+[sp_lO, sp_lH, sp_lL, sp_lC, sp_lV] = request.security_lower_tf(syminfo.tickerid, "1", [open, high, low, close, volume])
+
+type Sess
+    string name
+    color  col
+    int    x0
+    int    x1
+    int    t0
+    float  hi
+    float  lo
+    int    hiBar
+    int    loBar
+    bool   done
+    box    bx
+    line   mid
+    label  lb
+    line   hiLn
+    line   loLn
+    bool   hiOpen
+    bool   loOpen
+    bool   collect
+    array<float> dO
+    array<float> dH
+    array<float> dL
+    array<float> dC
+    array<float> dV
+    array<int>   dX
+    array<box>   pBoxes
+    array<line>  pLines
+
+var array<Sess> sessList = array.new<Sess>()
+
+f_clearProfile(Sess s) =>
+    if not na(s.pBoxes)
+        for b in s.pBoxes
+            box.delete(b)
+        array.clear(s.pBoxes)
+    if not na(s.pLines)
+        for l in s.pLines
+            line.delete(l)
+        array.clear(s.pLines)
+
+f_deleteSess(Sess s) =>
+    f_clearProfile(s)
+    box.delete(s.bx)
+    line.delete(s.mid)
+    label.delete(s.lb)
+    line.delete(s.hiLn)
+    line.delete(s.loLn)
+
+// taille de ligne « ronde » pour ~60 lignes
+f_niceRow(float rng) =>
+    float raw = math.max(rng / 60.0, syminfo.mintick)
+    float mag = math.pow(10, math.floor(math.log10(raw)))
+    float r   = raw / mag
+    float m   = r <= 1 ? 1 : r <= 2 ? 2 : r <= 2.5 ? 2.5 : r <= 5 ? 5 : 10
+    math.max(m * mag, syminfo.mintick)
+
+// --- profil d'une session (Volume ou TPO) ------------------------------------
+f_profile(Sess s, bool latest) =>
+    f_clearProfile(s)
+    int n = array.size(s.dH)
+    float rng = s.hi - s.lo
+    if n > 0 and rng > 0
+        float rs   = rowMode == "Auto" ? f_niceRow(rng) : math.max(rowTicks * syminfo.mintick, syminfo.mintick)
+        float base = math.floor(s.lo / rs) * rs
+        int   nr   = math.min(math.max(int(math.ceil((s.hi - base) / rs)), 1), 150)
+        int   wBars = math.max(s.x1 - s.x0 + 1, 3)
+        int   maxW  = math.max(int(wBars / 3), 1)
+        array<float> prof = array.new<float>(nr, 0.0)
+        // --- TPO : périodes de p bougies du graphique ---
+        int   p      = math.max(int(math.ceil(wBars / float(maxW))), 1)
+        int   nPer   = int(math.ceil(wBars / float(p)))
+        array<int> firstPer = array.new<int>(nr, -1)
+        array<int> cnt1 = array.new<int>(nr, 0)
+        array<int> cnt2 = array.new<int>(nr, 0)
+        array<int> cnt3 = array.new<int>(nr, 0)
+        array<string> lets = array.new<string>(nr, "")
+        if profType == "Volume"
+            float totV = 0.0
+            for k = 0 to n - 1
+                totV += nz(array.get(s.dV, k))
+            bool useTime = totV <= 0
+            for k = 0 to n - 1
+                float h = array.get(s.dH, k)
+                float l = array.get(s.dL, k)
+                float bTop = math.max(array.get(s.dO, k), array.get(s.dC, k))
+                float bBot = math.min(array.get(s.dO, k), array.get(s.dC, k))
+                int r1 = math.max(int(math.floor((l - base) / rs)), 0)
+                int r2 = math.min(int(math.floor((h - base) / rs)), nr - 1)
+                if r2 >= r1
+                    float wSum = 0.0
+                    for r = r1 to r2
+                        float rLo = base + r * rs
+                        float rHi = rLo + rs
+                        wSum += (rHi > bBot and rLo <= bTop) ? 2.0 : 1.0
+                    float v = useTime ? 1.0 : nz(array.get(s.dV, k))
+                    for r = r1 to r2
+                        float rLo = base + r * rs
+                        float rHi = rLo + rs
+                        float w = (rHi > bBot and rLo <= bTop) ? 2.0 : 1.0
+                        array.set(prof, r, array.get(prof, r) + v * w / wSum)
+            // lissage léger (1-2-1)
+            array<float> sm = array.copy(prof)
+            for r = 0 to nr - 1
+                float a = r > 0 ? array.get(prof, r - 1) : array.get(prof, r)
+                float c = r < nr - 1 ? array.get(prof, r + 1) : array.get(prof, r)
+                array.set(sm, r, (a + 2 * array.get(prof, r) + c) / 4.0)
+            prof := sm
+        else
+            // une période ajoute un bloc sur chaque ligne qu'elle a traversée
+            for j = 0 to nPer - 1
+                float pH = na
+                float pL = na
+                for k = 0 to n - 1
+                    int per = int((array.get(s.dX, k) - s.x0) / p)
+                    if per == j
+                        pH := na(pH) ? array.get(s.dH, k) : math.max(pH, array.get(s.dH, k))
+                        pL := na(pL) ? array.get(s.dL, k) : math.min(pL, array.get(s.dL, k))
+                if not na(pH)
+                    int r1 = math.max(int(math.floor((pL - base) / rs)), 0)
+                    int r2 = math.min(int(math.floor((pH - base) / rs)), nr - 1)
+                    for r = r1 to r2
+                        array.set(prof, r, array.get(prof, r) + 1)
+                        int third = int(math.floor(j * 3.0 / math.max(nPer, 1)))
+                        if third == 0
+                            array.set(cnt1, r, array.get(cnt1, r) + 1)
+                        else if third == 1
+                            array.set(cnt2, r, array.get(cnt2, r) + 1)
+                        else
+                            array.set(cnt3, r, array.get(cnt3, r) + 1)
+                        if latest and tpoLet
+                            array.set(lets, r, array.get(lets, r) + str.substring("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", j % 52, j % 52 + 1))
+        // POC et value area 70 %
+        float tot = array.sum(prof)
+        float mx  = array.max(prof)
+        int   poc = array.indexof(prof, mx)
+        int   vaLo = poc
+        int   vaHi = poc
+        float acc = mx
+        while tot > 0 and acc < tot * 0.7 and (vaLo > 0 or vaHi < nr - 1)
+            float up = vaHi < nr - 1 ? array.get(prof, vaHi + 1) : -1.0
+            float dn = vaLo > 0 ? array.get(prof, vaLo - 1) : -1.0
+            if up >= dn
+                vaHi += 1
+                acc += up
+            else
+                vaLo -= 1
+                acc += dn
+        // dessin des lignes du profil, depuis le bord gauche de la boîte
+        if mx > 0
+            for r = 0 to nr - 1
+                float val = array.get(prof, r)
+                if val > 0
+                    float yLo = base + r * rs
+                    float yHi = yLo + rs
+                    bool  inVa = r >= vaLo and r <= vaHi
+                    int   tr = r == poc ? 35 : inVa ? 60 : 82
+                    if profType == "Volume"
+                        int len = math.max(int(math.round(val / mx * maxW)), 1)
+                        array.push(s.pBoxes, box.new(s.x0, yHi, s.x0 + len, yLo, border_color = color.new(s.col, 100), bgcolor = color.new(s.col, tr)))
+                    else
+                        // TPO : blocs du début (foncés), du milieu, de la fin (clairs)
+                        int x = s.x0
+                        box lastB = na
+                        array<int> cs = array.from(array.get(cnt1, r), array.get(cnt2, r), array.get(cnt3, r))
+                        array<int> trs = array.from(math.max(tr - 25, 10), tr, math.min(tr + 10, 92))
+                        for q = 0 to 2
+                            int cq = array.get(cs, q)
+                            if cq > 0
+                                lastB := box.new(x, yHi, x + cq, yLo, border_color = color.new(s.col, 100), bgcolor = color.new(s.col, array.get(trs, q)))
+                                array.push(s.pBoxes, lastB)
+                                x += cq
+                        if latest and tpoLet and not na(lastB)
+                            box.set_text(lastB, array.get(lets, r))
+                            box.set_text_size(lastB, size.auto)
+                            box.set_text_color(lastB, chart.fg_color)
+                            box.set_text_halign(lastB, text.align_right)
+            float ySpan = rs / 2
+            if pocOn
+                array.push(s.pLines, line.new(s.x0, base + poc * rs + ySpan, s.x1, base + poc * rs + ySpan, color = color.new(s.col, 0), width = 2))
+            if vaOn
+                array.push(s.pLines, line.new(s.x0, base + (vaHi + 1) * rs, s.x1, base + (vaHi + 1) * rs, color = color.new(s.col, 30), style = line.style_dotted))
+                array.push(s.pLines, line.new(s.x0, base + vaLo * rs, s.x1, base + vaLo * rs, color = color.new(s.col, 30), style = line.style_dotted))
+
+// --- suivi d'une session -------------------------------------------------------
+f_track(bool on, string name, color col, string sess) =>
+    bool inS = on and intraOk and not na(time(timeframe.period, sess, sp_tz))
+    var Sess cur = na
+    bool started = inS and not inS[1]
+    bool ended   = not inS and inS[1] and not na(cur)
+    Sess fin = na
+    if ended
+        cur.done := true
+        fin := cur
+        cur := na
+    if started
+        bool col0 = profOn and profTfOk and time >= timenow - (daysShow + 1) * 86400000
+        Sess s = Sess.new(name, col, bar_index, bar_index, time, high, low, bar_index, bar_index, false, na, na, na, na, na, false, false, col0,
+             array.new<float>(), array.new<float>(), array.new<float>(), array.new<float>(), array.new<float>(), array.new<int>(), array.new<box>(), array.new<line>())
+        s.bx := box.new(bar_index, high, bar_index, low, border_color = boxBd ? color.new(col, 40) : color.new(col, 100), bgcolor = color.new(col, boxTr))
+        if midOn
+            s.mid := line.new(bar_index, hl2, bar_index, hl2, color = color.new(col, 30), style = line.style_dotted)
+        if names
+            s.lb := label.new(bar_index, high, name, style = label.style_label_lower_left, color = color.new(col, 100), textcolor = col, size = size.tiny)
+        array.push(sessList, s)
+        cur := s
+        if alStart
+            alert("CX Sessions " + syminfo.ticker + " : début de la session " + name, alert.freq_once_per_bar)
+    if inS and not na(cur)
+        if high > cur.hi
+            cur.hi := high
+            cur.hiBar := bar_index
+        if low < cur.lo
+            cur.lo := low
+            cur.loBar := bar_index
+        cur.x1 := bar_index
+        box.set_top(cur.bx, cur.hi)
+        box.set_bottom(cur.bx, cur.lo)
+        box.set_right(cur.bx, bar_index)
+        if not na(cur.mid)
+            float m = (cur.hi + cur.lo) / 2
+            line.set_y1(cur.mid, m)
+            line.set_y2(cur.mid, m)
+            line.set_x2(cur.mid, bar_index)
+        if not na(cur.lb)
+            label.set_y(cur.lb, cur.hi)
+        if cur.collect
+            int nk = array.size(sp_lH)
+            if nk > 0
+                for k = 0 to nk - 1
+                    array.push(cur.dO, array.get(sp_lO, k))
+                    array.push(cur.dH, array.get(sp_lH, k))
+                    array.push(cur.dL, array.get(sp_lL, k))
+                    array.push(cur.dC, array.get(sp_lC, k))
+                    array.push(cur.dV, nz(array.get(sp_lV, k)))
+                    array.push(cur.dX, bar_index)
+            else
+                array.push(cur.dO, open)
+                array.push(cur.dH, high)
+                array.push(cur.dL, low)
+                array.push(cur.dC, close)
+                array.push(cur.dV, nz(volume))
+                array.push(cur.dX, bar_index)
+    [fin, cur]
+
+[sp_f1, sp_c1] = f_track(s1On, "Asia", s1Col, s1T)
+[sp_f2, sp_c2] = f_track(s2On, "London", s2Col, s2T)
+[sp_f3, sp_c3] = f_track(s3On, "NY AM", s3Col, s3T)
+[sp_f4, sp_c4] = f_track(s4On, "NY Lunch", s4Col, s4T)
+[sp_f5, sp_c5] = f_track(s5On, "NY PM", s5Col, s5T)
+
+// fin de session : lignes de liquidité et profil définitif
+f_finish(Sess s) =>
+    if not na(s)
+        if liqOn
+            s.hiLn := line.new(s.hiBar, s.hi, bar_index, s.hi, color = s.col, style = liqSty)
+            s.loLn := line.new(s.loBar, s.lo, bar_index, s.lo, color = s.col, style = liqSty)
+            s.hiOpen := true
+            s.loOpen := true
+
+f_finish(sp_f1)
+f_finish(sp_f2)
+f_finish(sp_f3)
+f_finish(sp_f4)
+f_finish(sp_f5)
+
+// liquidité : la ligne s'arrête sur le premier candle qui la traverse ; ménage des vieux jours
+if array.size(sessList) > 0
+    int cutoff = time - daysShow * 86400000
+    for i = array.size(sessList) - 1 to 0
+        Sess s = array.get(sessList, i)
+        if s.done and s.t0 < cutoff
+            f_deleteSess(s)
+            array.remove(sessList, i)
+            continue
+        if s.done and s.x1 < bar_index
+            if s.hiOpen
+                if high > s.hi
+                    line.set_x2(s.hiLn, bar_index)
+                    s.hiOpen := false
+                    if alTaken
+                        alert("CX Sessions " + syminfo.ticker + " : haut de " + s.name + " pris (" + str.tostring(s.hi, format.mintick) + ")", alert.freq_once_per_bar)
+                else
+                    line.set_x2(s.hiLn, bar_index + 3)
+            if s.loOpen
+                if low < s.lo
+                    line.set_x2(s.loLn, bar_index)
+                    s.loOpen := false
+                    if alTaken
+                        alert("CX Sessions " + syminfo.ticker + " : bas de " + s.name + " pris (" + str.tostring(s.lo, format.mintick) + ")", alert.freq_once_per_bar)
+                else
+                    line.set_x2(s.loLn, bar_index + 3)
+
+// profils : seulement les dernières sessions ; celle en cours se met à jour en direct
+if barstate.islast and profOn and profTfOk and array.size(sessList) > 0
+    int drawn = 0
+    for i = array.size(sessList) - 1 to 0
+        Sess s = array.get(sessList, i)
+        if drawn < profSess and s.collect
+            if not s.done
+                f_profile(s, true)
+            else if array.size(s.pBoxes) == 0
+                f_profile(s, drawn == 0)
+            drawn += 1
+        else
+            f_clearProfile(s)
+
+// ############################################################################
+// C. ADR / AWR / AMR
+// ############################################################################
+// CX Average Range Projection (ADR / AWR / AMR)
+// Reproduction, d'après sa description publique, de « Average Range Projection (ADR/AWR/AMR) – Milana Trades »
+// (code d'origine protégé : écriture indépendante).
+//   • AR = moyenne simple de (haut − bas) des N dernières bougies TERMINÉES de l'UT choisie (14 par défaut) :
+//     ne change pas pendant la journée, pas de repeinture.
+//   • ADR High = plus bas du jour + AR ; ADR Low = plus haut du jour − AR (suivent le vrai haut / bas, en direct).
+//   • 50 % : plus bas + AR / 2 et plus haut − AR / 2. PDH / PDL (PWH / PWL, PMH / PML selon l'UT).
+//   • Bougies de l'UT à droite du prix avec le % de l'AR utilisé (rouge au-delà de 100 %),
+//     cadre de projection en pointillés et zones de marge restante (bleues).
+
+
+// ============================================================================
+// RÉGLAGES
+// ============================================================================
+string G_M = "Main settings"
+string arTf     = input.timeframe("D", "Timeframe", group = G_M, tooltip = "D = ADR (PDH / PDL), W = AWR (PWH / PWL), M = AMR (PMH / PML).")
+int    arLen    = input.int(14, "Average of last", minval = 1, maxval = 200, group = G_M)
+string viewIn   = input.string("Candles + projection", "View", options = ["Candles + projection", "Lines only"], group = G_M)
+bool   show50   = input.bool(false, "50% levels", group = G_M)
+bool   showPrev = input.bool(true, "Previous high / low", group = G_M)
+bool   showName = input.bool(true, "Level names", group = G_M)
+bool   showPct  = input.bool(true, "% on candles", group = G_M)
+bool   showInfo = input.bool(true, "AR info", group = G_M)
+bool   showHist = input.bool(false, "Show history", group = G_M)
+
+string ad_G_C = "Candles"
+int    nCandles = input.int(5, "Number of HTF candles", minval = 1, maxval = 20, group = ad_G_C)
+int    cOffset  = input.int(10, "Distance from price (bars)", minval = 2, maxval = 100, group = ad_G_C)
+int    cWidth   = input.int(3, "Candle width (bars)", minval = 1, maxval = 10, group = ad_G_C)
+color  cUp      = input.color(#089981, "Up", inline = "cc", group = ad_G_C)
+color  cDn      = input.color(#F23645, "Down", inline = "cc", group = ad_G_C)
+color  cWick    = input.color(#787B86, "Wick", inline = "cc", group = ad_G_C)
+
+string G_K = "Colors"
+color  lvlCol   = input.color(#2962FF, "AR levels", inline = "lv", group = G_K)
+string lvlStyIn = input.string("Dotted", "", options = ["Solid", "Dashed", "Dotted"], inline = "lv", group = G_K)
+int    lvlW     = input.int(1, "", minval = 1, maxval = 4, inline = "lv", group = G_K)
+color  prevCol  = input.color(#787B86, "Previous high / low", group = G_K)
+color  roomCol  = input.color(color.new(#2962FF, 88), "Room left", group = G_K)
+color  overCol  = input.color(#F23645, "Above 100 %", group = G_K)
+
+// ============================================================================
+// CALCULS
+// ============================================================================
+string lvlSty = lvlStyIn == "Solid" ? line.style_solid : lvlStyIn == "Dashed" ? line.style_dashed : line.style_dotted
+bool   tfOk   = modAdr and timeframe.in_seconds() < timeframe.in_seconds(arTf)
+string tag    = arTf == "W" or arTf == "1W" ? "W" : arTf == "M" or arTf == "1M" ? "M" : "D"
+string arName = tag == "W" ? "AWR" : tag == "M" ? "AMR" : "ADR"
+string pHn    = tag == "W" ? "PWH" : tag == "M" ? "PMH" : "PDH"
+string pLn    = tag == "W" ? "PWL" : tag == "M" ? "PML" : "PDL"
+
+// AR : bougies terminées seulement ; haut / bas précédents
+[ar, pHi, pLo] = request.security(syminfo.tickerid, arTf, [ta.sma(high - low, arLen)[1], high[1], low[1]], lookahead = barmerge.lookahead_on)
+
+// bougie de l'UT en cours, suivie sur le graphique (vrai haut / bas, en direct)
+bool newP = timeframe.change(arTf)
+var float cO = na
+var float cH = na
+var float cL = na
+var int   cX = na
+// bougies terminées : ouverture, haut, bas, clôture, AR de l'époque
+var array<float> hO = array.new<float>()
+var array<float> hH = array.new<float>()
+var array<float> hL = array.new<float>()
+var array<float> hC = array.new<float>()
+var array<float> hA = array.new<float>()
+var float lastAr = na
+// alertes : une fois par bougie de l'UT
+var bool al50 = false
+var bool al100 = false
+// historique des niveaux
+var line histHi = na
+var line histLo = na
+
+if newP and not na(cO)
+    array.push(hO, cO)
+    array.push(hH, cH)
+    array.push(hL, cL)
+    array.push(hC, close[1])
+    array.push(hA, lastAr)
+    if array.size(hO) > 30
+        array.shift(hO)
+        array.shift(hH)
+        array.shift(hL)
+        array.shift(hC)
+        array.shift(hA)
+    if showHist and tfOk and not na(lastAr)
+        line.new(cX, cL + lastAr, bar_index - 1, cL + lastAr, color = color.new(lvlCol, 50), style = lvlSty)
+        line.new(cX, cH - lastAr, bar_index - 1, cH - lastAr, color = color.new(lvlCol, 50), style = lvlSty)
+if newP or na(cO)
+    cO := open
+    cH := high
+    cL := low
+    cX := bar_index
+    al50 := false
+    al100 := false
+else
+    cH := math.max(cH, high)
+    cL := math.min(cL, low)
+lastAr := ar
+
+float adrHi = cL + ar
+float adrLo = cH - ar
+float mid50Hi = cL + ar / 2
+float mid50Lo = cH - ar / 2
+float used = ar > 0 ? (cH - cL) / ar * 100.0 : na
+
+bool hit50  = tfOk and not na(used) and used >= 50 and not al50
+bool hit100 = tfOk and not na(used) and used >= 100 and not al100
+if hit50
+    al50 := true
+    alert("CX " + arName + " " + syminfo.ticker + " : 50 % de l'" + arName + " utilisé", alert.freq_once_per_bar)
+if hit100
+    al100 := true
+    alert("CX " + arName + " " + syminfo.ticker + " : " + arName + " atteint (100 %)", alert.freq_once_per_bar)
+alertcondition(hit50, "50% AR used", "CX ADR : 50 % de l'AR utilisé sur {{ticker}}")
+alertcondition(hit100, "AR done", "CX ADR : AR atteint (100 %) sur {{ticker}}")
+
+// ============================================================================
+// DESSIN (dernière bougie)
+// ============================================================================
+var array<line>  dl = array.new<line>()
+var array<label> dlb = array.new<label>()
+var array<box>   db = array.new<box>()
+
+f_lvl(float y, string nm, color c, string sty, int xEnd) =>
+    if not na(y)
+        array.push(dl, line.new(cX, y, xEnd, y, color = c, style = sty, width = lvlW))
+        if showName
+            array.push(dlb, label.new(xEnd, y, nm + "  " + str.tostring(y, format.mintick), style = label.style_label_left, color = color.new(color.black, 100), textcolor = c, size = size.tiny))
+
+if barstate.islast
+    for l in dl
+        line.delete(l)
+    for lb in dlb
+        label.delete(lb)
+    for b in db
+        box.delete(b)
+    array.clear(dl)
+    array.clear(dlb)
+    array.clear(db)
+    if tfOk and not na(ar)
+        bool candles = viewIn == "Candles + projection"
+        int  xEnd = candles ? bar_index + cOffset - 2 : bar_index + 5
+        f_lvl(adrHi, arName + " High", lvlCol, lvlSty, xEnd)
+        f_lvl(adrLo, arName + " Low", lvlCol, lvlSty, xEnd)
+        if show50
+            f_lvl(mid50Hi, "50 %", color.new(lvlCol, 40), line.style_dashed, xEnd)
+            f_lvl(mid50Lo, "50 %", color.new(lvlCol, 40), line.style_dashed, xEnd)
+        if showPrev
+            f_lvl(pHi, pHn, prevCol, line.style_solid, xEnd)
+            f_lvl(pLo, pLn, prevCol, line.style_solid, xEnd)
+        if candles
+            // bougies terminées puis bougie en cours, à droite du prix
+            int n = array.size(hO)
+            int k0 = math.max(0, n - (nCandles - 1))
+            int slot = 0
+            int step = cWidth + 2
+            for k = k0 to n
+                bool live = k == n
+                float o = live ? cO : array.get(hO, k)
+                float h = live ? cH : array.get(hH, k)
+                float l = live ? cL : array.get(hL, k)
+                float c = live ? close : array.get(hC, k)
+                float a = live ? ar : array.get(hA, k)
+                int   x1 = bar_index + cOffset + slot * step
+                int   x2 = x1 + cWidth - 1
+                int   xm = x1 + cWidth / 2
+                color bc = c >= o ? cUp : cDn
+                array.push(dl, line.new(xm, h, xm, l, color = cWick))
+                array.push(db, box.new(x1, math.max(o, c), x2, math.min(o, c), border_color = bc, bgcolor = bc))
+                if showPct and not na(a) and a > 0
+                    float pct = (h - l) / a * 100.0
+                    array.push(dlb, label.new(xm, h, str.tostring(pct, "#") + "%", style = label.style_label_down, color = color.new(color.black, 100), textcolor = pct > 100 ? overCol : chart.fg_color, size = size.tiny))
+                if live
+                    // cadre de projection et marge restante
+                    array.push(db, box.new(x1 - 1, adrHi, x2 + 1, adrLo, border_color = lvlCol, border_style = line.style_dotted, bgcolor = color.new(color.black, 100)))
+                    if adrHi > h
+                        array.push(db, box.new(x1 - 1, adrHi, x2 + 1, h, border_color = color.new(color.black, 100), bgcolor = roomCol))
+                    if adrLo < l
+                        array.push(db, box.new(x1 - 1, l, x2 + 1, adrLo, border_color = color.new(color.black, 100), bgcolor = roomCol))
+                slot += 1
+        if showInfo
+            string info = arName + " " + str.tostring(ar, format.mintick) + " · utilisé " + str.tostring(used, "#") + " %"
+            array.push(dlb, label.new(bar_index + (candles ? cOffset : 6), candles ? math.max(adrHi, cH) : adrHi, info, style = label.style_label_down, color = color.new(color.black, 100), textcolor = nz(used) > 100 ? overCol : lvlCol, size = size.small))
+
+// ############################################################################
+// D. SMT DIVERGENCE + PSP / PCP
+// ############################################################################
+// CX SMT Divergence + PSP / PCP
+// Reproduction, d'après sa description publique, de « SMT Divergence PSP&PCP – Milana Trades »
+// (code d'origine protégé : écriture indépendante). Ajout CX : affichage des signaux BUY / SELL avec SL et TP.
+//   1. SMT : swings hauts / bas du graphique comparés à ceux de 1 ou 2 symboles de référence.
+//      Le graphique fait un nouvel extrême et la référence ne le confirme pas (ou l'inverse) → -SMT / +SMT,
+//      reliés par une ligne ; supprimés quand le prix casse l'extrême.
+//   2. PSP (Precision Swing Point) : au swing, la bougie du graphique et celle d'une référence ont des couleurs
+//      opposées. PCP (Precision Candle Point) : PSP confirmé par la bougie suivante qui clôture au-delà
+//      du corps de la bougie du swing (plus prudent). Supprimés quand le prix casse l'extrême.
+//   3. Corrélation avec chaque référence (tableau).
+//   4. (CX) Signal : PCP (avec SMT récent dans le même sens, option) → BUY / SELL, SL derrière le swing, TP en R.
+
+
+// ============================================================================
+// RÉGLAGES
+// ============================================================================
+string G_S = "Symbols"
+string ref1  = input.symbol("CAPITALCOM:US500", "Reference 1", group = G_S)
+bool   use2  = input.bool(false, "Use reference 2", inline = "r2", group = G_S)
+string ref2  = input.symbol("CAPITALCOM:US30", "", inline = "r2", group = G_S)
+
+string G_D = "SMT Divergence"
+bool   smtOn   = input.bool(true, "Show SMT", group = G_D)
+int    smtLen  = input.int(5, "Pivot lookback", minval = 1, maxval = 30, group = G_D)
+color  smtBull = input.color(#089981, "Bullish (+SMT)", inline = "sc", group = G_D)
+color  smtBear = input.color(#F23645, "Bearish (-SMT)", inline = "sc", group = G_D)
+string smtStyIn = input.string("Solid", "Line style", options = ["Solid", "Dashed", "Dotted"], group = G_D)
+string txtSzIn = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal"], group = G_D)
+
+string G_P = "PSP / PCP"
+bool   pspOn   = input.bool(true, "Show PSP", group = G_P)
+bool   pcpOn   = input.bool(true, "Show PCP", group = G_P)
+int    pspLen  = input.int(2, "Swing lookback", minval = 1, maxval = 20, group = G_P)
+color  pBull   = input.color(#2962FF, "Bullish", inline = "pc", group = G_P)
+color  pBear   = input.color(#FF9800, "Bearish", inline = "pc", group = G_P)
+
+string G_C = "Correlation"
+bool   corrOn  = input.bool(true, "Show correlation", group = G_C)
+int    corrLen = input.int(50, "Length", minval = 5, group = G_C)
+
+string smt_G_SG = "Signaux BUY / SELL (ajout CX)"
+bool   smt_sgOn     = input.bool(true, "Afficher les signaux", group = smt_G_SG, tooltip = "Signal = PCP. Option : un SMT dans le même sens doit avoir été tracé dans les N dernières bougies.")
+bool   smt_sgNeedSmt = input.bool(true, "Exiger un SMT récent dans le même sens", group = smt_G_SG)
+int    smt_sgSmtBars = input.int(20, "SMT au plus N bougies avant", minval = 1, group = smt_G_SG)
+float  smt_sgBufAtr = input.float(0.1, "Marge du SL (× ATR 14)", minval = 0.0, step = 0.05, group = smt_G_SG)
+float  smt_sgRR     = input.float(2.0, "TP (× risque)", minval = 0.5, step = 0.5, group = smt_G_SG)
+int    smt_sgHorizon = input.int(100, "Fin du plan sans TP ni SL (bougies)", minval = 5, group = smt_G_SG)
+int    smt_sgPlans  = input.int(3, "Plans de trade dessinés", minval = 0, maxval = 20, group = smt_G_SG)
+int    smt_sgTags   = input.int(6, "Étiquettes BUY / SELL", minval = 0, maxval = 50, group = smt_G_SG)
+color  smt_sgBull   = input.color(#00E6A8, "Haussier / TP", inline = "sg", group = smt_G_SG)
+color  smt_sgBear   = input.color(#FF3B69, "Baissier / SL", inline = "sg", group = smt_G_SG)
+
+// ============================================================================
+// DONNÉES
+// ============================================================================
+string smtSty = smtStyIn == "Dashed" ? line.style_dashed : smtStyIn == "Dotted" ? line.style_dotted : line.style_solid
+string txtSz  = txtSzIn == "Tiny" ? size.tiny : txtSzIn == "Normal" ? size.normal : size.small
+float  smt_atr14  = ta.atr(14)
+
+[r1O, r1H, r1L, r1C] = request.security(ref1, timeframe.period, [open, high, low, close], gaps = barmerge.gaps_off)
+[r2O, r2H, r2L, r2C] = request.security(ref2, timeframe.period, [open, high, low, close], gaps = barmerge.gaps_off)
+
+// ============================================================================
+// 1. SMT DIVERGENCE
+// ============================================================================
+type Mark
+    int   dir          // 1 haussier, -1 baissier
+    float ext          // extrême à casser pour invalider
+    line  ln
+    label lb
+
+var array<Mark> smts = array.new<Mark>()
+var array<Mark> psps = array.new<Mark>()
+
+float sPh = ta.pivothigh(high, smtLen, smtLen)
+float sPl = ta.pivotlow(low, smtLen, smtLen)
+var float prH = na
+var int   prHB = na
+var float prH1 = na
+var float prH2 = na
+var float prL = na
+var int   prLB = na
+var float prL1 = na
+var float prL2 = na
+var int   lastBullSmt = -100000
+var int   lastBearSmt = -100000
+bool bullSmtNow = false
+bool bearSmtNow = false
+
+// divergence : l'un fait un nouvel extrême, l'autre non
+f_div(float a0, float a1, float b0, float b1, bool highs) =>
+    bool d = false
+    if not na(a0) and not na(a1) and not na(b0) and not na(b1)
+        d := highs ? ((a0 > a1 and b0 <= b1) or (a0 <= a1 and b0 > b1)) : ((a0 < a1 and b0 >= b1) or (a0 >= a1 and b0 < b1))
+    d
+
+if not na(sPh)
+    int   x  = bar_index - smtLen
+    float h1 = r1H[smtLen]
+    float h2 = use2 ? r2H[smtLen] : na
+    if not na(prH)
+        bool dv = f_div(sPh, prH, h1, prH1, true) or (use2 and f_div(sPh, prH, h2, prH2, true))
+        if dv
+            bearSmtNow := true
+            lastBearSmt := bar_index
+            if smtOn and modSmt
+                line l = line.new(prHB, prH, x, sPh, color = smtBear, style = smtSty)
+                label b = label.new(x, sPh, "-SMT", style = label.style_label_down, color = color.new(smtBear, 100), textcolor = smtBear, size = txtSz)
+                array.push(smts, Mark.new(-1, math.max(sPh, prH), l, b))
+    prH := sPh
+    prHB := x
+    prH1 := h1
+    prH2 := h2
+if not na(sPl)
+    int   x  = bar_index - smtLen
+    float l1 = r1L[smtLen]
+    float l2 = use2 ? r2L[smtLen] : na
+    if not na(prL)
+        bool dv = f_div(sPl, prL, l1, prL1, false) or (use2 and f_div(sPl, prL, l2, prL2, false))
+        if dv
+            bullSmtNow := true
+            lastBullSmt := bar_index
+            if smtOn and modSmt
+                line l = line.new(prLB, prL, x, sPl, color = smtBull, style = smtSty)
+                label b = label.new(x, sPl, "+SMT", style = label.style_label_up, color = color.new(smtBull, 100), textcolor = smtBull, size = txtSz)
+                array.push(smts, Mark.new(1, math.min(sPl, prL), l, b))
+    prL := sPl
+    prLB := x
+    prL1 := l1
+    prL2 := l2
+
+// ============================================================================
+// 2. PSP / PCP
+// ============================================================================
+float pPh = ta.pivothigh(high, pspLen, pspLen)
+float pPl = ta.pivotlow(low, pspLen, pspLen)
+bool bullPsp = false
+bool bearPsp = false
+bool bullPcp = false
+bool bearPcp = false
+float pcpExt = na
+
+f_opp(float o, float c, float ro, float rc) =>
+    not na(ro) and not na(rc) and ((c > o and rc < ro) or (c < o and rc > ro))
+
+if not na(pPh)
+    int k = pspLen
+    bool psp = f_opp(open[k], close[k], r1O[k], r1C[k]) or (use2 and f_opp(open[k], close[k], r2O[k], r2C[k]))
+    if psp
+        bearPsp := true
+        bool pcp = close[k - 1] < math.min(open[k], close[k])
+        bearPcp := pcp
+        pcpExt := pPh
+        bool show = modSmt and (pcp ? pcpOn : pspOn)
+        if show
+            label b = label.new(bar_index - k, high[k], pcp ? "PCP" : "PSP", style = label.style_label_down, color = color.new(pBear, pcp ? 0 : 40), textcolor = color.white, size = size.tiny)
+            array.push(psps, Mark.new(-1, pPh, na, b))
+if not na(pPl)
+    int k = pspLen
+    bool psp = f_opp(open[k], close[k], r1O[k], r1C[k]) or (use2 and f_opp(open[k], close[k], r2O[k], r2C[k]))
+    if psp
+        bullPsp := true
+        bool pcp = close[k - 1] > math.max(open[k], close[k])
+        bullPcp := pcp
+        pcpExt := pPl
+        bool show = modSmt and (pcp ? pcpOn : pspOn)
+        if show
+            label b = label.new(bar_index - k, low[k], pcp ? "PCP" : "PSP", style = label.style_label_up, color = color.new(pBull, pcp ? 0 : 40), textcolor = color.white, size = size.tiny)
+            array.push(psps, Mark.new(1, pPl, na, b))
+
+// suppression des SMT / PSP / PCP cassés (le prix dépasse l'extrême)
+f_purge(array<Mark> a) =>
+    if array.size(a) > 0
+        for i = array.size(a) - 1 to 0
+            Mark m = array.get(a, i)
+            if m.dir == -1 ? high > m.ext : low < m.ext
+                line.delete(m.ln)
+                label.delete(m.lb)
+                array.remove(a, i)
+    if array.size(a) > 150
+        array.shift(a)
+f_purge(smts)
+f_purge(psps)
+
+// ============================================================================
+// 3. CORRÉLATION
+// ============================================================================
+float smt_c1 = ta.correlation(close, r1C, corrLen)
+float smt_c2 = ta.correlation(close, r2C, corrLen)
+var table ct = table.new(position.top_right, 2, 3, border_width = 1)
+if barstate.islast and corrOn and modSmt
+    table.cell(ct, 0, 0, "Corrélation (" + str.tostring(corrLen) + ")", text_color = chart.fg_color, bgcolor = color.new(chart.bg_color, 10), text_size = size.small)
+    table.cell(ct, 1, 0, "", bgcolor = color.new(chart.bg_color, 10))
+    table.cell(ct, 0, 1, syminfo.ticker(ref1), text_color = color.new(chart.fg_color, 30), bgcolor = color.new(chart.bg_color, 10), text_size = size.small)
+    table.cell(ct, 1, 1, str.tostring(smt_c1, "0.00"), text_color = smt_c1 >= 0.7 ? smtBull : smt_c1 <= 0.3 ? smtBear : chart.fg_color, bgcolor = color.new(chart.bg_color, 10), text_size = size.small)
+    if use2
+        table.cell(ct, 0, 2, syminfo.ticker(ref2), text_color = color.new(chart.fg_color, 30), bgcolor = color.new(chart.bg_color, 10), text_size = size.small)
+        table.cell(ct, 1, 2, str.tostring(smt_c2, "0.00"), text_color = smt_c2 >= 0.7 ? smtBull : smt_c2 <= 0.3 ? smtBear : chart.fg_color, bgcolor = color.new(chart.bg_color, 10), text_size = size.small)
+
+// ============================================================================
+// 4. SIGNAUX BUY / SELL (ajout CX : affichage façon CX Signal)
+// ============================================================================
+bool  smt_csAfterSweep = (bullPcp and (not smt_sgNeedSmt or bar_index - lastBullSmt <= smt_sgSmtBars)) or (bearPcp and (not smt_sgNeedSmt or bar_index - lastBearSmt <= smt_sgSmtBars))
+int   smt_csDirNow = bullPcp ? 1 : bearPcp ? -1 : 0
+float smt_swExt = pcpExt
+
+type smt_Plan
+    int   dir
+    int   x0
+    int   x1
+    float entry
+    float sl
+    float tp
+    float sigY
+    float res
+    int   status    // 0 en cours, 1 TP, 2 SL, 3 fin
+
+var array<smt_Plan> smt_plans = array.new<smt_Plan>()
+
+// suivi TP / SL des smt_plans en cours (même bougie touchant les deux : SL)
+if array.size(smt_plans) > 0
+    for i = math.max(0, array.size(smt_plans) - 10) to array.size(smt_plans) - 1
+        smt_Plan p = array.get(smt_plans, i)
+        if p.status == 0 and bar_index > p.x0
+            bool hs = p.dir == 1 ? low <= p.sl : high >= p.sl
+            bool ht = p.dir == 1 ? high >= p.tp : low <= p.tp
+            if hs
+                p.status := 2
+                p.res := -1.0
+                p.x1 := bar_index
+                alert("CX SMT " + syminfo.ticker + " : SL touché " + str.tostring(p.sl, format.mintick), alert.freq_once_per_bar_close)
+            else if ht
+                p.status := 1
+                p.res := smt_sgRR
+                p.x1 := bar_index
+                alert("CX SMT " + syminfo.ticker + " : TP atteint " + str.tostring(p.tp, format.mintick), alert.freq_once_per_bar_close)
+            else if bar_index - p.x0 >= smt_sgHorizon
+                p.status := 3
+                p.res := (close - p.entry) * p.dir / math.max(math.abs(p.entry - p.sl), syminfo.mintick)
+                p.x1 := bar_index
+
+bool smt_sigBuy  = modSmt and smt_sgOn and smt_csAfterSweep and smt_csDirNow == 1 and barstate.isconfirmed
+bool smt_sigSell = modSmt and smt_sgOn and smt_csAfterSweep and smt_csDirNow == -1 and barstate.isconfirmed
+if smt_sigBuy or smt_sigSell
+    int   d    = smt_sigBuy ? 1 : -1
+    float slP  = smt_swExt - d * smt_sgBufAtr * nz(smt_atr14)
+    float risk = math.abs(close - slP)
+    if risk > 0
+        array.push(smt_plans, smt_Plan.new(d, bar_index, na, close, slP, close + d * smt_sgRR * risk, d == 1 ? low : high, 0.0, 0))
+        if array.size(smt_plans) > 60
+            array.shift(smt_plans)
+        alert("CX SMT " + syminfo.ticker + " : " + (d == 1 ? "BUY " : "SELL ") + str.tostring(close, format.mintick) + " · SL " + str.tostring(slP, format.mintick) + " · TP " + str.tostring(close + d * smt_sgRR * risk, format.mintick), alert.freq_once_per_bar_close)
+
+smt_f_r1(float v) =>
+    str.tostring(math.round(v * 10) / 10)
+
+var array<box>   smt_pBoxes = array.new<box>()
+var array<line>  smt_pLines = array.new<line>()
+var array<label> smt_pLbls  = array.new<label>()
+if barstate.islast
+    for b in smt_pBoxes
+        box.delete(b)
+    for l in smt_pLines
+        line.delete(l)
+    for lb in smt_pLbls
+        label.delete(lb)
+    array.clear(smt_pBoxes)
+    array.clear(smt_pLines)
+    array.clear(smt_pLbls)
+    int tot = array.size(smt_plans)
+    if modSmt and smt_sgOn and tot > 0
+        if smt_sgPlans > 0
+            for i = math.max(0, tot - smt_sgPlans) to tot - 1
+                smt_Plan p = array.get(smt_plans, i)
+                int x1 = p.x0 + 1
+                int x2 = math.max(p.status == 0 ? bar_index + 6 : p.x1, x1 + 1)
+                array.push(smt_pBoxes, box.new(x1, math.max(p.entry, p.sl), x2, math.min(p.entry, p.sl), border_color = color.new(smt_sgBear, 70), bgcolor = color.new(smt_sgBear, 90)))
+                array.push(smt_pBoxes, box.new(x1, math.max(p.entry, p.tp), x2, math.min(p.entry, p.tp), border_color = color.new(smt_sgBull, 70), bgcolor = color.new(smt_sgBull, 92)))
+                array.push(smt_pLines, line.new(x1, p.entry, x2, p.entry, color = color.new(chart.fg_color, 25)))
+                array.push(smt_pLines, line.new(x1, p.sl, x2, p.sl, color = color.new(smt_sgBear, 20)))
+                array.push(smt_pLines, line.new(x1, p.tp, x2, p.tp, color = color.new(smt_sgBull, 15)))
+                if i == tot - 1
+                    string fin = p.status == 3 ? "  FIN " + (p.res >= 0 ? "+" : "") + smt_f_r1(p.res) + "R" : ""
+                    array.push(smt_pLbls, label.new(x2, p.entry, "ENTRY  " + str.tostring(p.entry, format.mintick) + fin, style = label.style_label_left, color = color.new(chart.bg_color, 20), textcolor = chart.fg_color, size = size.tiny, text_formatting = text.format_bold))
+                    array.push(smt_pLbls, label.new(x2, p.sl, "SL  " + str.tostring(p.sl, format.mintick) + (p.status == 2 ? " ✗" : " (-1R)"), style = label.style_label_left, color = color.new(smt_sgBear, p.status == 2 ? 20 : 82), textcolor = chart.fg_color, size = size.tiny, text_formatting = text.format_bold))
+                    array.push(smt_pLbls, label.new(x2, p.tp, "TP  " + str.tostring(p.tp, format.mintick) + " (" + smt_f_r1(smt_sgRR) + "R)" + (p.status == 1 ? " ✓" : ""), style = label.style_label_left, color = color.new(smt_sgBull, p.status == 1 ? 20 : 84), textcolor = chart.fg_color, size = size.tiny, text_formatting = text.format_bold))
+        if smt_sgTags > 0
+            for i = math.max(0, tot - smt_sgTags) to tot - 1
+                smt_Plan p = array.get(smt_plans, i)
+                string st = p.status == 1 ? " ✓" : p.status == 2 ? " ✗" : p.status == 3 ? " " + (p.res >= 0 ? "+" : "") + smt_f_r1(p.res) + "R" : ""
+                array.push(smt_pLbls, label.new(p.x0, p.sigY, (p.dir == 1 ? "BUY SMT" : "SELL SMT") + st, style = p.dir == 1 ? label.style_label_up : label.style_label_down, color = color.new(p.dir == 1 ? smt_sgBull : smt_sgBear, i == tot - 1 ? 5 : 25), textcolor = #0B0E14, size = size.tiny, text_formatting = text.format_bold))
+
+// ============================================================================
+// ALERTES
+// ============================================================================
+alertcondition(bullSmtNow, "Bullish SMT", "CX SMT : +SMT sur {{ticker}} ({{interval}})")
+alertcondition(bearSmtNow, "Bearish SMT", "CX SMT : -SMT sur {{ticker}} ({{interval}})")
+alertcondition(bullPsp and not bullPcp, "Bullish PSP", "CX SMT : PSP haussier sur {{ticker}} ({{interval}})")
+alertcondition(bullPcp, "Bullish PCP", "CX SMT : PCP haussier sur {{ticker}} ({{interval}})")
+alertcondition(bearPsp and not bearPcp, "Bearish PSP", "CX SMT : PSP baissier sur {{ticker}} ({{interval}})")
+alertcondition(bearPcp, "Bearish PCP", "CX SMT : PCP baissier sur {{ticker}} ({{interval}})")
+alertcondition(smt_sigBuy or smt_sigSell, "Signal BUY / SELL (CX)", "CX SMT : nouveau signal sur {{ticker}} ({{interval}})")

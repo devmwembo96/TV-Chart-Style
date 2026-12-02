@@ -31,6 +31,8 @@ Indicateurs TradingView réécrits en MQL5, avec le même calcul et le même ren
 | `Pine/CX_SessionProfile.pine` | TradingView : Session Liquidity & Profile (reproduction Milana Trades) — sessions, liquidité, profil Volume / TPO, POC / VAH / VAL |
 | `Pine/CX_ADR.pine` | TradingView : Average Range Projection ADR / AWR / AMR (reproduction Milana Trades) |
 | `Pine/CX_SMT.pine` | TradingView : SMT Divergence + PSP / PCP (reproduction Milana Trades) + signaux BUY / SELL / SL / TP |
+| `Pine/CX_Groupe1.pine` | TradingView : groupe 1 en un seul indicateur (KeyLiq + Sessions & Profil + ADR + SMT), modules activables |
+| `Pine/CX_Groupe2.pine` | TradingView : groupe 2 (reproductions Milana Trades) — biais D/W, CRT, CRT multi-UT + SSMT + CISD, bougies HTF, True Opens + première FVG, cycles Quarterly Theory, AMD Phases + signaux BUY / SELL / SL / TP |
 | `Pine/CX_Pressure.pine` | TradingView (Pine v6, panneau) : pression achat / vente, Fast / Core / Strong / Established Trend, Long / Short Covered, Pressure Cross, Pre Signals, jauge de force, tableau |
 
 ## Installation
