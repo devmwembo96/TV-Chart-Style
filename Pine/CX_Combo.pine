@@ -1,0 +1,437 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// CX Combo · SMT + CRT (un seul indicateur, sans signal)
+// Reproductions CX, d'après leurs descriptions publiques, d'indicateurs de Milana Trades
+// (codes d'origine protégés : écriture indépendante) :
+//   1. SMT : divergence avec l'actif corrélé (NAS100 contre S&P 500…), marquée +SMT / −SMT
+//   2. PSP / PCP : bougies de couleurs opposées au swing (PCP = version confirmée)
+//   3. Tableau : biais D, W, H4 (+1 UT au choix) avec la raison, et corrélation avec l'actif corrélé
+//   4. CRT du graphique : bougies piège sur l'UT affichée
+//   5. CRT multi-UT : modèle C1 / C2 en H1, H4 et D1 projeté sur le graphique, niveau 0,5
+//   6. SSMT : la CRT est confirmée si l'actif corrélé ne fait pas la même prise
+// Indicateur seul : aucun signal BUY / SELL.
+
+//@version=6
+indicator("CX Combo · SMT + CRT", shorttitle = "CX Combo", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 500, max_bars_back = 2000)
+
+// ============================================================================
+// 0. MODULES ET ACTIF CORRÉLÉ
+// ============================================================================
+string G_MOD = "0. Modules"
+bool modBias = input.bool(true, "Tableau des biais + corrélation", group = G_MOD)
+bool modCrt  = input.bool(true, "CRT du graphique (bougies piège)", group = G_MOD)
+bool modMtf  = input.bool(true, "CRT multi-UT + SSMT", group = G_MOD)
+
+string G_S = "0. Correlated asset"
+string corrMode = input.string("Auto", "Correlated asset", options = ["Auto", "Manual"], group = G_S, tooltip = "Auto : US100 ↔ US500, NAS100 ↔ SPX500, XAUUSD ↔ XAGUSD, EURUSD ↔ GBPUSD, BTC ↔ ETH, NQ ↔ ES, GC ↔ SI, GER40 ↔ EU50. Symbole non reconnu : le symbole manuel est utilisé.")
+string corrMan  = input.symbol("CAPITALCOM:US500", "Manual symbol", group = G_S)
+bool   use2     = input.bool(false, "Use reference 2 (SMT / PSP)", inline = "r2", group = G_S)
+string ref2     = input.symbol("CAPITALCOM:US30", "", inline = "r2", group = G_S)
+
+color  cBull = #089981
+color  cBear = #F23645
+color  cNeu  = #787B86
+
+// actif corrélé automatique
+
+f_auto() =>
+    string t = syminfo.ticker
+    string p = syminfo.prefix + ":"
+    string r = ""
+    if str.contains(t, "US100") or str.contains(t, "NAS100") or str.contains(t, "USTEC") or str.contains(t, "NDX")
+        r := str.contains(t, "US100") ? str.replace(t, "US100", "US500") : str.contains(t, "NAS100") ? str.replace(t, "NAS100", "SPX500") : str.contains(t, "USTEC") ? str.replace(t, "USTEC", "US500") : "SPX"
+    else if str.contains(t, "XAU")
+        r := str.replace(t, "XAU", "XAG")
+    else if str.contains(t, "EURUSD")
+        r := str.replace(t, "EURUSD", "GBPUSD")
+    else if str.contains(t, "BTC")
+        r := str.replace(t, "BTC", "ETH")
+    else if str.startswith(t, "NQ")
+        r := str.replace(t, "NQ", "ES")
+    else if str.startswith(t, "GC")
+        r := str.replace(t, "GC", "SI")
+    else if str.contains(t, "GER40") or str.contains(t, "DE40")
+        r := str.contains(t, "GER40") ? str.replace(t, "GER40", "EU50") : str.replace(t, "DE40", "EU50")
+    r == "" ? "" : p + r
+string autoSym = f_auto()
+string corrSym = corrMode == "Manual" or autoSym == "" ? corrMan : autoSym
+string corrUse = corrSym
+
+// ============================================================================
+// 1. TABLEAU DES BIAIS + CORRÉLATION
+// ============================================================================
+string G_B = "1. Bias"
+bool   bD     = input.bool(true, "Daily", group = G_B)
+bool   bW     = input.bool(true, "Weekly", group = G_B)
+bool   bX1    = input.bool(true, "UT 1", inline = "b2", group = G_B)
+string bX1Tf  = input.timeframe("240", "", inline = "b2", group = G_B)
+bool   bX2    = input.bool(false, "UT 2", inline = "b3", group = G_B)
+string bX2Tf  = input.timeframe("60", "", inline = "b3", group = G_B)
+string bPosIn = input.string("Top Right", "Table position", options = ["Top Right", "Bottom Right", "Top Left", "Bottom Left"], group = G_B)
+
+// biais de la période en cours, lu sur la dernière bougie terminée par rapport à la précédente
+f_bias(float h1, float l1, float c1, float h2, float l2) =>
+    int    b = 0
+    string r = "—"
+    if not na(c1) and not na(h2)
+        bool upFail = h1 > h2 and c1 <= h2
+        bool dnFail = l1 < l2 and c1 >= l2
+        if c1 > h2
+            b := 1
+            r := "Clôture > haut préc."
+        else if c1 < l2
+            b := -1
+            r := "Clôture < bas préc."
+        else if upFail and not dnFail
+            b := -1
+            r := "Cassure haute ratée"
+        else if dnFail and not upFail
+            b := 1
+            r := "Cassure basse ratée"
+        else if upFail and dnFail
+            r := "Balayage des deux côtés"
+        else
+            r := "Inside bar"
+    [b, r]
+
+[dh1, dl1, dc1, dh2, dl2] = request.security(syminfo.tickerid, "D", [high[1], low[1], close[1], high[2], low[2]], lookahead = barmerge.lookahead_on)
+[wh1, wl1, wc1, wh2, wl2] = request.security(syminfo.tickerid, "W", [high[1], low[1], close[1], high[2], low[2]], lookahead = barmerge.lookahead_on)
+[xh1, xl1, xc1, xh2, xl2] = request.security(syminfo.tickerid, bX1Tf, [high[1], low[1], close[1], high[2], low[2]], lookahead = barmerge.lookahead_on)
+[yh1, yl1, yc1, yh2, yl2] = request.security(syminfo.tickerid, bX2Tf, [high[1], low[1], close[1], high[2], low[2]], lookahead = barmerge.lookahead_on)
+[biasD, whyD] = f_bias(dh1, dl1, dc1, dh2, dl2)
+[biasW, whyW] = f_bias(wh1, wl1, wc1, wh2, wl2)
+[biasX, whyX] = f_bias(xh1, xl1, xc1, xh2, xl2)
+[biasY, whyY] = f_bias(yh1, yl1, yc1, yh2, yl2)
+
+f_tfLbl(string tf) =>
+    tf == "60" ? "H1" : tf == "240" ? "H4" : tf == "D" or tf == "1D" ? "D1" : tf == "W" or tf == "1W" ? "W1" : tf
+
+string G_C = "1. Correlation"
+bool   corrOn  = input.bool(true, "Show correlation in the table", group = G_C)
+int    corrLen = input.int(50, "Length", minval = 5, group = G_C)
+
+[r1O, r1H, r1L, r1C] = request.security(corrUse, timeframe.period, [open, high, low, close], gaps = barmerge.gaps_off)
+[r2O, r2H, r2L, r2C] = request.security(ref2, timeframe.period, [open, high, low, close], gaps = barmerge.gaps_off)
+float corr1 = ta.correlation(close, r1C, corrLen)
+float corr2 = ta.correlation(close, r2C, corrLen)
+
+string bPos = bPosIn == "Bottom Right" ? position.bottom_right : bPosIn == "Top Left" ? position.top_left : bPosIn == "Bottom Left" ? position.bottom_left : position.top_right
+var table bt = table.new(bPos, 3, 9, border_width = 1)
+f_bRow(int row, string tf, int b, string why) =>
+    color bg = color.new(chart.bg_color, 10)
+    table.cell(bt, 0, row, tf, text_color = chart.fg_color, bgcolor = bg, text_size = size.small)
+    table.cell(bt, 1, row, b == 1 ? "Bullish" : b == -1 ? "Bearish" : "Neutral", text_color = color.white, bgcolor = b == 1 ? cBull : b == -1 ? cBear : cNeu, text_size = size.small)
+    table.cell(bt, 2, row, why, text_color = color.new(chart.fg_color, 30), bgcolor = bg, text_size = size.small)
+f_cRow(int row, string sym, float c) =>
+    color bg = color.new(chart.bg_color, 10)
+    table.cell(bt, 0, row, "Corr.", text_color = chart.fg_color, bgcolor = bg, text_size = size.small)
+    table.cell(bt, 1, row, na(c) ? "—" : str.tostring(c, "0.00"), text_color = color.white, bgcolor = na(c) ? cNeu : c >= 0.7 ? cBull : c <= 0.3 ? cBear : cNeu, text_size = size.small)
+    table.cell(bt, 2, row, syminfo.ticker(sym) + " (" + str.tostring(corrLen) + ")", text_color = color.new(chart.fg_color, 30), bgcolor = bg, text_size = size.small)
+if barstate.islast
+    table.clear(bt, 0, 0, 2, 8)
+    color hb = color.new(chart.bg_color, 0)
+    int row = 0
+    if modBias or corrOn
+        table.cell(bt, 0, 0, "UT", text_color = chart.fg_color, bgcolor = hb, text_size = size.small, text_formatting = text.format_bold)
+        table.cell(bt, 1, 0, "Biais", text_color = chart.fg_color, bgcolor = hb, text_size = size.small, text_formatting = text.format_bold)
+        table.cell(bt, 2, 0, "Raison", text_color = chart.fg_color, bgcolor = hb, text_size = size.small, text_formatting = text.format_bold)
+        row := 1
+    if modBias
+        if bD
+            f_bRow(row, "D", biasD, whyD)
+            row += 1
+        if bW
+            f_bRow(row, "W", biasW, whyW)
+            row += 1
+        if bX1
+            f_bRow(row, f_tfLbl(bX1Tf), biasX, whyX)
+            row += 1
+        if bX2
+            f_bRow(row, f_tfLbl(bX2Tf), biasY, whyY)
+            row += 1
+    if corrOn
+        f_cRow(row, corrUse, corr1)
+        row += 1
+        if use2
+            f_cRow(row, ref2, corr2)
+
+// ============================================================================
+// 2. CRT DU GRAPHIQUE (bougies piège)
+// ============================================================================
+string G_CR = "2. CRT (chart)"
+int    crLen   = input.int(20, "Length (bars)", minval = 1, maxval = 300, group = G_CR)
+bool   crClear = input.bool(true, "Clear previous CRT when a new trap forms", group = G_CR)
+color  crBullC = input.color(#00BCD4, "Bullish trap", group = G_CR)
+color  crBearC = input.color(#FF9800, "Bearish trap", group = G_CR)
+bool   crtBull = modCrt and barstate.isconfirmed and low < low[1] and close > open
+bool   crtBear = modCrt and barstate.isconfirmed and high > high[1] and close < open
+var array<line>  crLines = array.new<line>()
+var array<label> crLbls  = array.new<label>()
+if crtBull or crtBear
+    if crClear
+        for l in crLines
+            line.delete(l)
+        for lb in crLbls
+            label.delete(lb)
+        array.clear(crLines)
+        array.clear(crLbls)
+    color c = crtBull ? crBullC : crBearC
+    array.push(crLines, line.new(bar_index, high, bar_index + crLen, high, color = c, style = line.style_dotted))
+    array.push(crLines, line.new(bar_index, low, bar_index + crLen, low, color = c, style = line.style_dotted))
+    array.push(crLbls, label.new(bar_index + crLen, high, "CRT H", style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = size.tiny))
+    array.push(crLbls, label.new(bar_index + crLen, low, "CRT L", style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = size.tiny))
+    array.push(crLbls, label.new(bar_index, crtBull ? low : high, "CRT", style = crtBull ? label.style_label_up : label.style_label_down, color = color.new(c, 100), textcolor = c, size = size.tiny))
+    if array.size(crLines) > 200
+        line.delete(array.shift(crLines))
+        line.delete(array.shift(crLines))
+barcolor(crtBull ? crBullC : crtBear ? crBearC : na, title = "CRT trap candle")
+alertcondition(crtBull, "Bullish CRT", "CX Combo : CRT haussier sur {{ticker}} ({{interval}})")
+alertcondition(crtBear, "Bearish CRT", "CX Combo : CRT baissier sur {{ticker}} ({{interval}})")
+
+// ============================================================================
+// 3. CRT MULTI-UT + SSMT (CRT PRO)
+// ============================================================================
+string G_M = "3. CRT multi-timeframe"
+bool   tf1On = input.bool(true, "TF1", inline = "t1", group = G_M)
+string tf1   = input.timeframe("60", "", inline = "t1", group = G_M)
+color  tf1C  = input.color(#2962FF, "", inline = "t1", group = G_M)
+bool   tf2On = input.bool(true, "TF2", inline = "t2", group = G_M)
+string tf2   = input.timeframe("240", "", inline = "t2", group = G_M)
+color  tf2C  = input.color(#9C27B0, "", inline = "t2", group = G_M)
+bool   tf3On = input.bool(true, "TF3", inline = "t3", group = G_M)
+string tf3   = input.timeframe("D", "", inline = "t3", group = G_M)
+color  tf3C  = input.color(#FF9800, "", inline = "t3", group = G_M)
+int    crtW  = input.int(1, "Line width", minval = 1, maxval = 4, group = G_M)
+bool   eqOn  = input.bool(true, "Equilibrium (0.5)", group = G_M)
+
+type Crt
+    int   dir           // 1 haussier (C2 a pris le bas de C1), -1 baissier
+    string tfn
+    color col
+    float c1H
+    float c1L
+    float c2X           // extrême de la mèche C2
+    int   tStart        // ouverture de C1
+    bool  live
+    line  lH
+    line  lL
+    line  lX
+    line  lE
+    label lb
+
+var array<Crt> crts = array.new<Crt>()
+
+// C1 = avant-dernière bougie terminée, C2 = dernière bougie terminée (pas de repeinture)
+f_crtData(simple string tf, string sym) =>
+    request.security(sym, tf, [high[2], low[2], close[2], high[1], low[1], close[1], time[2]], lookahead = barmerge.lookahead_on)
+
+f_tfName(string tf) =>
+    tf == "60" ? "H1" : tf == "240" ? "H4" : tf == "D" or tf == "1D" ? "D1" : tf == "W" or tf == "1W" ? "W1" : tf
+
+f_crt(bool on, simple string tf, color col) =>
+    [h1, l1, c1, h2, l2, c2, t1] = f_crtData(tf, syminfo.tickerid)
+    [rh1, rl1, rc1, rh2, rl2, rc2, rt1] = f_crtData(tf, corrUse)
+    bool newP = timeframe.change(tf)
+    int  dir = 0
+    if on and modMtf and newP and not na(h1)
+        if l2 < l1 and c2 > l1 and c2 < h1
+            dir := 1
+        else if h2 > h1 and c2 < h1 and c2 > l1
+            dir := -1
+    string ss = ""
+    if dir != 0 and corrSym != "" and not na(rh1)
+        bool std = dir == 1 ? rl2 >= rl1 : rh2 <= rh1               // l'actif corrélé ne confirme pas la prise
+        bool hid = dir == 1 ? (c2 < c1 and rc2 >= rc1) or (c2 >= c1 and rc2 < rc1) : (c2 > c1 and rc2 <= rc1) or (c2 <= c1 and rc2 > rc1)
+        ss := std ? "SSMT" : hid ? "H-SSMT" : ""
+    [dir, h1, l1, dir == 1 ? l2 : h2, t1, ss]
+
+f_drawCrt(int dir, simple string tf, color col, float h1, float l1, float x2, int t1, string ss) =>
+    if dir != 0
+        // la CRT précédente de la même UT est remplacée
+        if array.size(crts) > 0
+            for i = array.size(crts) - 1 to 0
+                Crt o = array.get(crts, i)
+                if o.tfn == f_tfName(tf) and o.live
+                    o.live := false
+        string nm = f_tfName(tf)
+        line a = line.new(t1, h1, time, h1, xloc = xloc.bar_time, color = col, width = crtW)
+        line b = line.new(t1, l1, time, l1, xloc = xloc.bar_time, color = col, width = crtW)
+        line x = line.new(t1, x2, time, x2, xloc = xloc.bar_time, color = color.new(col, 30), style = line.style_dotted)
+        line e = eqOn ? line.new(t1, (h1 + l1) / 2, time, (h1 + l1) / 2, xloc = xloc.bar_time, color = color.new(col, 50), style = line.style_dashed) : na
+        label lb = label.new(time, dir == 1 ? h1 : l1, "CRT " + nm + (dir == 1 ? " ▲" : " ▼") + (ss != "" ? " · " + ss : ""), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(col, 85), textcolor = col, size = size.tiny)
+        array.push(crts, Crt.new(dir, nm, col, h1, l1, x2, t1, true, a, b, x, e, lb))
+        if array.size(crts) > 30
+            Crt o = array.shift(crts)
+            line.delete(o.lH)
+            line.delete(o.lL)
+            line.delete(o.lX)
+            line.delete(o.lE)
+            label.delete(o.lb)
+
+
+[cd1, ch1, cl1, cx1, ct1, cs1] = f_crt(tf1On, tf1, tf1C)
+[cd2, ch2, cl2, cx2, ct2, cs2] = f_crt(tf2On, tf2, tf2C)
+[cd3, ch3, cl3, cx3, ct3, cs3] = f_crt(tf3On, tf3, tf3C)
+f_drawCrt(cd1, tf1, tf1C, ch1, cl1, cx1, ct1, cs1)
+f_drawCrt(cd2, tf2, tf2C, ch2, cl2, cx2, ct2, cs2)
+f_drawCrt(cd3, tf3, tf3C, ch3, cl3, cx3, ct3, cs3)
+
+
+// les CRT vivantes s'étendent ; fin quand la cible (autre côté de C1) ou la mèche C2 est franchie
+if array.size(crts) > 0
+    for i = 0 to array.size(crts) - 1
+        Crt o = array.get(crts, i)
+        if o.live
+            bool hitT = o.dir == 1 ? high >= o.c1H : low <= o.c1L
+            bool hitS = o.dir == 1 ? close < o.c2X : close > o.c2X
+            line.set_x2(o.lH, time)
+            line.set_x2(o.lL, time)
+            line.set_x2(o.lX, time)
+            line.set_x2(o.lE, time)
+            label.set_x(o.lb, time)
+            if hitT or hitS
+                o.live := false
+                label.set_text(o.lb, label.get_text(o.lb) + (hitT ? " ✓" : " ✗"))
+alertcondition(cd1 != 0 or cd2 != 0 or cd3 != 0, "CRT multi-timeframe", "CX Combo : nouvelle CRT d'UT supérieure sur {{ticker}}")
+alertcondition((cd1 != 0 and cs1 != "") or (cd2 != 0 and cs2 != "") or (cd3 != 0 and cs3 != ""), "CRT + SSMT", "CX Combo : CRT confirmée par SSMT sur {{ticker}}")
+
+// ============================================================================
+// 4. SMT DIVERGENCE + 5. PSP / PCP
+// ============================================================================
+string G_D = "4. SMT Divergence"
+bool   smtOn   = input.bool(true, "Show SMT", group = G_D)
+int    smtLen  = input.int(5, "Pivot lookback", minval = 1, maxval = 30, group = G_D)
+color  smtBull = input.color(#089981, "Bullish (+SMT)", group = G_D)
+color  smtBear = input.color(#F23645, "Bearish (-SMT)", group = G_D)
+string smtStyIn = input.string("Solid", "Line style", options = ["Solid", "Dashed", "Dotted"], group = G_D)
+string txtSzIn = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal"], group = G_D)
+
+string G_P = "5. PSP / PCP"
+bool   pspOn   = input.bool(true, "Show PSP", group = G_P)
+bool   pcpOn   = input.bool(true, "Show PCP", group = G_P)
+int    pspLen  = input.int(2, "Swing lookback", minval = 1, maxval = 20, group = G_P)
+color  pBull   = input.color(#2962FF, "Bullish", group = G_P)
+color  pBear   = input.color(#FF9800, "Bearish", group = G_P)
+string smtSty = smtStyIn == "Dashed" ? line.style_dashed : smtStyIn == "Dotted" ? line.style_dotted : line.style_solid
+string txtSz  = txtSzIn == "Tiny" ? size.tiny : txtSzIn == "Normal" ? size.normal : size.small
+
+type Mark
+    int   dir          // 1 haussier, -1 baissier
+    float ext          // extrême à casser pour invalider
+    line  ln
+    label lb
+
+var array<Mark> smts = array.new<Mark>()
+var array<Mark> psps = array.new<Mark>()
+
+float sPh = ta.pivothigh(high, smtLen, smtLen)
+float sPl = ta.pivotlow(low, smtLen, smtLen)
+var float prH = na
+var int   prHB = na
+var float prH1 = na
+var float prH2 = na
+var float prL = na
+var int   prLB = na
+var float prL1 = na
+var float prL2 = na
+bool bullSmtNow = false
+bool bearSmtNow = false
+
+// divergence : l'un fait un nouvel extrême, l'autre non
+f_div(float a0, float a1, float b0, float b1, bool highs) =>
+    bool d = false
+    if not na(a0) and not na(a1) and not na(b0) and not na(b1)
+        d := highs ? ((a0 > a1 and b0 <= b1) or (a0 <= a1 and b0 > b1)) : ((a0 < a1 and b0 >= b1) or (a0 >= a1 and b0 < b1))
+    d
+
+if not na(sPh)
+    int   x  = bar_index - smtLen
+    float h1 = r1H[smtLen]
+    float h2 = use2 ? r2H[smtLen] : na
+    if not na(prH)
+        bool dv = f_div(sPh, prH, h1, prH1, true) or (use2 and f_div(sPh, prH, h2, prH2, true))
+        if dv
+            bearSmtNow := true
+            if smtOn
+                line l = line.new(prHB, prH, x, sPh, color = smtBear, style = smtSty)
+                label b = label.new(x, sPh, "-SMT", style = label.style_label_down, color = color.new(smtBear, 100), textcolor = smtBear, size = txtSz)
+                array.push(smts, Mark.new(-1, math.max(sPh, prH), l, b))
+    prH := sPh
+    prHB := x
+    prH1 := h1
+    prH2 := h2
+if not na(sPl)
+    int   x  = bar_index - smtLen
+    float l1 = r1L[smtLen]
+    float l2 = use2 ? r2L[smtLen] : na
+    if not na(prL)
+        bool dv = f_div(sPl, prL, l1, prL1, false) or (use2 and f_div(sPl, prL, l2, prL2, false))
+        if dv
+            bullSmtNow := true
+            if smtOn
+                line l = line.new(prLB, prL, x, sPl, color = smtBull, style = smtSty)
+                label b = label.new(x, sPl, "+SMT", style = label.style_label_up, color = color.new(smtBull, 100), textcolor = smtBull, size = txtSz)
+                array.push(smts, Mark.new(1, math.min(sPl, prL), l, b))
+    prL := sPl
+    prLB := x
+    prL1 := l1
+    prL2 := l2
+
+// ============================================================================
+// 2. PSP / PCP
+// ============================================================================
+float pPh = ta.pivothigh(high, pspLen, pspLen)
+float pPl = ta.pivotlow(low, pspLen, pspLen)
+bool bullPsp = false
+bool bearPsp = false
+bool bullPcp = false
+bool bearPcp = false
+float pcpExt = na
+
+f_opp(float o, float c, float ro, float rc) =>
+    not na(ro) and not na(rc) and ((c > o and rc < ro) or (c < o and rc > ro))
+
+if not na(pPh)
+    int k = pspLen
+    bool psp = f_opp(open[k], close[k], r1O[k], r1C[k]) or (use2 and f_opp(open[k], close[k], r2O[k], r2C[k]))
+    if psp
+        bearPsp := true
+        bool pcp = close[k - 1] < math.min(open[k], close[k])
+        bearPcp := pcp
+        pcpExt := pPh
+        bool show = pcp ? pcpOn : pspOn
+        if show
+            label b = label.new(bar_index - k, high[k], pcp ? "PCP" : "PSP", style = label.style_label_down, color = color.new(pBear, pcp ? 0 : 40), textcolor = color.white, size = size.tiny)
+            array.push(psps, Mark.new(-1, pPh, na, b))
+if not na(pPl)
+    int k = pspLen
+    bool psp = f_opp(open[k], close[k], r1O[k], r1C[k]) or (use2 and f_opp(open[k], close[k], r2O[k], r2C[k]))
+    if psp
+        bullPsp := true
+        bool pcp = close[k - 1] > math.max(open[k], close[k])
+        bullPcp := pcp
+        pcpExt := pPl
+        bool show = pcp ? pcpOn : pspOn
+        if show
+            label b = label.new(bar_index - k, low[k], pcp ? "PCP" : "PSP", style = label.style_label_up, color = color.new(pBull, pcp ? 0 : 40), textcolor = color.white, size = size.tiny)
+            array.push(psps, Mark.new(1, pPl, na, b))
+
+// suppression des SMT / PSP / PCP cassés (le prix dépasse l'extrême)
+f_purge(array<Mark> a) =>
+    if array.size(a) > 0
+        for i = array.size(a) - 1 to 0
+            Mark m = array.get(a, i)
+            if m.dir == -1 ? high > m.ext : low < m.ext
+                line.delete(m.ln)
+                label.delete(m.lb)
+                array.remove(a, i)
+    if array.size(a) > 150
+        array.shift(a)
+f_purge(smts)
+f_purge(psps)
+
+alertcondition(bullSmtNow, "Bullish SMT", "CX Combo : +SMT sur {{ticker}} ({{interval}})")
+alertcondition(bearSmtNow, "Bearish SMT", "CX Combo : -SMT sur {{ticker}} ({{interval}})")
+alertcondition(bullPsp and not bullPcp, "Bullish PSP", "CX Combo : PSP haussier sur {{ticker}} ({{interval}})")
+alertcondition(bullPcp, "Bullish PCP", "CX Combo : PCP haussier sur {{ticker}} ({{interval}})")
+alertcondition(bearPsp and not bearPcp, "Bearish PSP", "CX Combo : PSP baissier sur {{ticker}} ({{interval}})")
+alertcondition(bearPcp, "Bearish PCP", "CX Combo : PCP baissier sur {{ticker}} ({{interval}})")
