@@ -8,9 +8,7 @@
 //   4. CRT du graphique : bougies piège sur l'UT affichée
 //   5. CRT multi-UT : modèle C1 / C2 en H1, H4 et D1 projeté sur le graphique, niveau 0,5
 //   6. SSMT : la CRT est confirmée si l'actif corrélé ne fait pas la même prise
-//   7. ADR / AWR / AMR : niveaux High / Low qui suivent le jour, % de l'amplitude utilisé,
-//      bougies D1 à droite avec % utilisé et cadre de projection
-//   8. True Opens : TDO, TWO, TMO, TLO, TNY, NYAM, NYPM, TAO, 18:00 (heure de New York) + première FVG après chaque ouverture
+//   7. True Opens : TDO, TWO, TMO, TLO, TNY, NYAM, NYPM, TAO, 18:00 (heure de New York) + première FVG après chaque ouverture
 // Indicateur seul : aucun signal BUY / SELL.
 
 //@version=6
@@ -23,7 +21,6 @@ string G_MOD = "0. Modules"
 bool modBias = input.bool(true, "Tableau des biais + corrélation", group = G_MOD)
 bool modCrt  = input.bool(true, "CRT du graphique (bougies piège)", group = G_MOD)
 bool modMtf  = input.bool(true, "CRT multi-UT + SSMT", group = G_MOD)
-bool modAdr  = input.bool(true, "ADR / AWR / AMR", group = G_MOD)
 bool modOpen = input.bool(true, "True Opens + première FVG", group = G_MOD)
 
 string G_S = "0. Correlated asset"
@@ -446,190 +443,9 @@ alertcondition(bearPsp and not bearPcp, "Bearish PSP", "CX Combo : PSP baissier 
 alertcondition(bearPcp, "Bearish PCP", "CX Combo : PCP baissier sur {{ticker}} ({{interval}})")
 
 // ============================================================================
-// 7. ADR / AWR / AMR (Average Range Projection)
+// 7. TRUE OPENS + PREMIÈRE FVG (True Opens Pro)
 // ============================================================================
-// AR = moyenne de (haut − bas) des N dernières bougies terminées de l'UT choisie ; ADR High = bas du jour + AR,
-// ADR Low = haut du jour − AR ; bougies de l'UT à droite avec le % utilisé et le cadre de projection.
-// ============================================================================
-// RÉGLAGES
-// ============================================================================
-string G_AR = "7. ADR / AWR / AMR"
-string arTf     = input.timeframe("D", "Timeframe", group = G_AR, tooltip = "D = ADR (PDH / PDL), W = AWR (PWH / PWL), M = AMR (PMH / PML).")
-int    arLen    = input.int(14, "Average of last", minval = 1, maxval = 200, group = G_AR)
-string viewIn   = input.string("Candles + projection", "View", options = ["Candles + projection", "Lines only"], group = G_AR)
-bool   show50   = input.bool(false, "50% levels", group = G_AR)
-bool   showPrev = input.bool(true, "Previous high / low", group = G_AR)
-bool   showName = input.bool(true, "Level names", group = G_AR)
-bool   showPct  = input.bool(true, "% on candles", group = G_AR)
-bool   showInfo = input.bool(true, "AR info", group = G_AR)
-bool   showHist = input.bool(false, "Show history", group = G_AR)
-
-string ad_G_C = "7. ADR candles"
-int    nCandles = input.int(5, "Number of HTF candles", minval = 1, maxval = 20, group = ad_G_C)
-int    cOffset  = input.int(10, "Distance from price (bars)", minval = 2, maxval = 100, group = ad_G_C)
-int    cWidth   = input.int(3, "Candle width (bars)", minval = 1, maxval = 10, group = ad_G_C)
-color  cUp      = input.color(#089981, "Up", group = ad_G_C)
-color  cDn      = input.color(#F23645, "Down", group = ad_G_C)
-color  cWick    = input.color(#787B86, "Wick", group = ad_G_C)
-
-string G_K = "7. ADR colors"
-color  lvlCol   = input.color(#2962FF, "AR levels", inline = "lv", group = G_K)
-string lvlStyIn = input.string("Dotted", "", options = ["Solid", "Dashed", "Dotted"], inline = "lv", group = G_K)
-int    lvlW     = input.int(1, "", minval = 1, maxval = 4, inline = "lv", group = G_K)
-color  prevCol  = input.color(#787B86, "Previous high / low", group = G_K)
-color  roomCol  = input.color(color.new(#2962FF, 88), "Room left", group = G_K)
-color  overCol  = input.color(#F23645, "Above 100 %", group = G_K)
-
-// ============================================================================
-// CALCULS
-// ============================================================================
-string lvlSty = lvlStyIn == "Solid" ? line.style_solid : lvlStyIn == "Dashed" ? line.style_dashed : line.style_dotted
-bool   tfOk   = modAdr and timeframe.in_seconds() < timeframe.in_seconds(arTf)
-string tag    = arTf == "W" or arTf == "1W" ? "W" : arTf == "M" or arTf == "1M" ? "M" : "D"
-string arName = tag == "W" ? "AWR" : tag == "M" ? "AMR" : "ADR"
-string pHn    = tag == "W" ? "PWH" : tag == "M" ? "PMH" : "PDH"
-string pLn    = tag == "W" ? "PWL" : tag == "M" ? "PML" : "PDL"
-
-// AR : bougies terminées seulement ; haut / bas précédents
-[ar, pHi, pLo] = request.security(syminfo.tickerid, arTf, [ta.sma(high - low, arLen)[1], high[1], low[1]], lookahead = barmerge.lookahead_on)
-
-// bougie de l'UT en cours, suivie sur le graphique (vrai haut / bas, en direct)
-bool arNewP = timeframe.change(arTf)
-var float cO = na
-var float cH = na
-var float cL = na
-var int   cX = na
-// bougies terminées : ouverture, haut, bas, clôture, AR de l'époque
-var array<float> hO = array.new<float>()
-var array<float> hH = array.new<float>()
-var array<float> hL = array.new<float>()
-var array<float> hC = array.new<float>()
-var array<float> hA = array.new<float>()
-var float lastAr = na
-// alertes : une fois par bougie de l'UT
-var bool al50 = false
-var bool al100 = false
-// historique des niveaux
-var line histHi = na
-var line histLo = na
-
-if arNewP and not na(cO)
-    array.push(hO, cO)
-    array.push(hH, cH)
-    array.push(hL, cL)
-    array.push(hC, close[1])
-    array.push(hA, lastAr)
-    if array.size(hO) > 30
-        array.shift(hO)
-        array.shift(hH)
-        array.shift(hL)
-        array.shift(hC)
-        array.shift(hA)
-    if showHist and tfOk and not na(lastAr)
-        line.new(cX, cL + lastAr, bar_index - 1, cL + lastAr, color = color.new(lvlCol, 50), style = lvlSty)
-        line.new(cX, cH - lastAr, bar_index - 1, cH - lastAr, color = color.new(lvlCol, 50), style = lvlSty)
-if arNewP or na(cO)
-    cO := open
-    cH := high
-    cL := low
-    cX := bar_index
-    al50 := false
-    al100 := false
-else
-    cH := math.max(cH, high)
-    cL := math.min(cL, low)
-lastAr := ar
-
-float adrHi = cL + ar
-float adrLo = cH - ar
-float mid50Hi = cL + ar / 2
-float mid50Lo = cH - ar / 2
-float used = ar > 0 ? (cH - cL) / ar * 100.0 : na
-
-bool hit50  = tfOk and not na(used) and used >= 50 and not al50
-bool hit100 = tfOk and not na(used) and used >= 100 and not al100
-if hit50
-    al50 := true
-    alert("CX " + arName + " " + syminfo.ticker + " : 50 % de l'" + arName + " utilisé", alert.freq_once_per_bar)
-if hit100
-    al100 := true
-    alert("CX " + arName + " " + syminfo.ticker + " : " + arName + " atteint (100 %)", alert.freq_once_per_bar)
-alertcondition(hit50, "50% AR used", "CX Combo : 50 % de l'AR utilisé sur {{ticker}}")
-alertcondition(hit100, "AR done", "CX Combo : AR atteint (100 %) sur {{ticker}}")
-
-// ============================================================================
-// DESSIN (dernière bougie)
-// ============================================================================
-var array<line>  dl = array.new<line>()
-var array<label> dlb = array.new<label>()
-var array<box>   db = array.new<box>()
-
-f_lvl(float y, string nm, color c, string sty, int xEnd) =>
-    if not na(y)
-        array.push(dl, line.new(cX, y, xEnd, y, color = c, style = sty, width = lvlW))
-        if showName
-            array.push(dlb, label.new(xEnd, y, nm + "  " + str.tostring(y, format.mintick), style = label.style_label_left, color = color.new(color.black, 100), textcolor = c, size = size.tiny))
-
-if barstate.islast
-    for l in dl
-        line.delete(l)
-    for lb in dlb
-        label.delete(lb)
-    for b in db
-        box.delete(b)
-    array.clear(dl)
-    array.clear(dlb)
-    array.clear(db)
-    if tfOk and not na(ar)
-        bool candles = viewIn == "Candles + projection"
-        int  xEnd = candles ? bar_index + cOffset - 2 : bar_index + 5
-        f_lvl(adrHi, arName + " High", lvlCol, lvlSty, xEnd)
-        f_lvl(adrLo, arName + " Low", lvlCol, lvlSty, xEnd)
-        if show50
-            f_lvl(mid50Hi, "50 %", color.new(lvlCol, 40), line.style_dashed, xEnd)
-            f_lvl(mid50Lo, "50 %", color.new(lvlCol, 40), line.style_dashed, xEnd)
-        if showPrev
-            f_lvl(pHi, pHn, prevCol, line.style_solid, xEnd)
-            f_lvl(pLo, pLn, prevCol, line.style_solid, xEnd)
-        if candles
-            // bougies terminées puis bougie en cours, à droite du prix
-            int n = array.size(hO)
-            int k0 = math.max(0, n - (nCandles - 1))
-            int slot = 0
-            int step = cWidth + 2
-            for k = k0 to n
-                bool live = k == n
-                float o = live ? cO : array.get(hO, k)
-                float h = live ? cH : array.get(hH, k)
-                float l = live ? cL : array.get(hL, k)
-                float c = live ? close : array.get(hC, k)
-                float a = live ? ar : array.get(hA, k)
-                int   x1 = bar_index + cOffset + slot * step
-                int   x2 = x1 + cWidth - 1
-                int   xm = x1 + cWidth / 2
-                color bc = c >= o ? cUp : cDn
-                array.push(dl, line.new(xm, h, xm, l, color = cWick))
-                array.push(db, box.new(x1, math.max(o, c), x2, math.min(o, c), border_color = bc, bgcolor = bc))
-                if showPct and not na(a) and a > 0
-                    float pct = (h - l) / a * 100.0
-                    array.push(dlb, label.new(xm, h, str.tostring(pct, "#") + "%", style = label.style_label_down, color = color.new(color.black, 100), textcolor = pct > 100 ? overCol : chart.fg_color, size = size.tiny))
-                if live
-                    // cadre de projection et marge restante
-                    array.push(db, box.new(x1 - 1, adrHi, x2 + 1, adrLo, border_color = lvlCol, border_style = line.style_dotted, bgcolor = color.new(color.black, 100)))
-                    if adrHi > h
-                        array.push(db, box.new(x1 - 1, adrHi, x2 + 1, h, border_color = color.new(color.black, 100), bgcolor = roomCol))
-                    if adrLo < l
-                        array.push(db, box.new(x1 - 1, l, x2 + 1, adrLo, border_color = color.new(color.black, 100), bgcolor = roomCol))
-                slot += 1
-        if showInfo
-            string info = arName + " " + str.tostring(ar, format.mintick) + " · utilisé " + str.tostring(used, "#") + " %"
-            array.push(dlb, label.new(bar_index + (candles ? cOffset : 6), candles ? math.max(adrHi, cH) : adrHi, info, style = label.style_label_down, color = color.new(color.black, 100), textcolor = nz(used) > 100 ? overCol : lvlCol, size = size.small))
-
-
-// ============================================================================
-// 8. TRUE OPENS + PREMIÈRE FVG (True Opens Pro)
-// ============================================================================
-string G_O = "8. True Opens (New York)"
+string G_O = "7. True Opens (New York)"
 bool  oTDO = input.bool(true, "TDO 00:00", inline = "o1", group = G_O)
 color cTDO = input.color(#2962FF, "", inline = "o1", group = G_O)
 bool  oTWO = input.bool(true, "TWO Sun 18:00", inline = "o2", group = G_O)
@@ -650,7 +466,7 @@ bool  o18  = input.bool(false, "18:00 (Tue–Fri)", inline = "o9", group = G_O)
 color c18  = input.color(#787B86, "", inline = "o9", group = G_O)
 string oStyIn = input.string("Dotted", "Line style", options = ["Solid", "Dashed", "Dotted"], group = G_O)
 bool  oHist  = input.bool(false, "Keep history", group = G_O)
-string G_F = "8. First FVG"
+string G_F = "7. First FVG"
 bool  fOn    = input.bool(true, "Show first FVG after each open", group = G_F)
 float fMin   = input.float(0.0, "Size filter (× ATR 14)", minval = 0.0, step = 0.05, group = G_F)
 string fCol  = input.string("Session color", "Coloring", options = ["Bull / Bear", "Session color"], group = G_F)
