@@ -152,7 +152,7 @@ if barstate.islast
 string G_F = "FVG / IFVG"
 bool  fOn     = input.bool(true, "Show FVG", group = G_F)
 bool  iOn     = input.bool(true, "Show IFVG", group = G_F)
-float fMin    = input.float(0.0, "Min size (× ATR 14)", minval = 0.0, step = 0.05, group = G_F)
+float fMin    = input.float(0.15, "Min size (× ATR 14)", minval = 0.0, step = 0.05, group = G_F)
 int   fExt    = input.int(10, "Right extension (bars)", minval = 0, maxval = 200, group = G_F)
 color fBullC  = input.color(#089981, "Bullish FVG", group = G_F)
 color fBearC  = input.color(#F23645, "Bearish FVG", group = G_F)
@@ -240,7 +240,7 @@ string G_CR = "CRT trap (chart)"
 bool   crOn    = input.bool(true, "Show CRT traps", group = G_CR)
 int    crLen   = input.int(20, "Length (bars)", minval = 1, maxval = 300, group = G_CR)
 bool   crClear = input.bool(true, "Clear previous CRT when a new trap forms", group = G_CR)
-bool   crBar   = input.bool(true, "Color trap candles", group = G_CR)
+bool   crBar   = input.bool(false, "Color trap candles", group = G_CR)
 color  crBullC = input.color(#00BCD4, "Bullish trap", group = G_CR)
 color  crBearC = input.color(#FF9800, "Bearish trap", group = G_CR)
 bool   crtBull = crOn and barstate.isconfirmed and low < low[1] and close > open
