@@ -1,0 +1,148 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// CX Structure · HH / HL / LH / LL + niveaux clés
+//   • Structure : chaque sommet (pivot haut) est comparé au sommet précédent → HH (plus haut) ou LH (plus bas) ;
+//     chaque creux (pivot bas) au creux précédent → HL (plus haut) ou LL (plus bas). Étiquettes en tout petit.
+//   • Pivots confirmés après « Pivot right » bougies : pas de repeinture.
+//   • Niveaux clés : PDH / PDL, PWH / PWL, PMH / PML, ouverture du jour, de la semaine et de l'année.
+
+//@version=6
+indicator("CX Structure", shorttitle = "CX Struct", overlay = true, max_lines_count = 500, max_labels_count = 500)
+
+float atr = ta.atr(14)
+
+// ============================================================================
+// STRUCTURE HH / HL / LH / LL
+// ============================================================================
+string G_S = "Structure"
+bool  sOn   = input.bool(true, "Show HH / HL / LH / LL", group = G_S)
+int   sL    = input.int(5, "Pivot left (bars)", minval = 1, maxval = 50, group = G_S)
+int   sR    = input.int(5, "Pivot right / confirmation (bars)", minval = 1, maxval = 50, group = G_S)
+color sUp   = input.color(#089981, "HH / HL color", group = G_S)
+color sDn   = input.color(#F23645, "LH / LL color", group = G_S)
+int   sKeep = input.int(150, "Labels kept", minval = 10, maxval = 400, group = G_S)
+
+var float lastPH = na
+var float lastPL = na
+var array<label> sLbls = array.new<label>()
+string newTag = ""
+
+float pH = ta.pivothigh(high, sL, sR)
+float pL = ta.pivotlow(low, sL, sR)
+
+f_tag(string txt, float y, bool top) =>
+    color c = txt == "HH" or txt == "HL" ? sUp : sDn
+    array.push(sLbls, label.new(bar_index - sR, y, txt, style = top ? label.style_label_down : label.style_label_up, color = color.new(c, 100), textcolor = c, size = size.tiny))
+    if array.size(sLbls) > sKeep
+        label.delete(array.shift(sLbls))
+
+if not na(pH)
+    if not na(lastPH)
+        newTag := pH > lastPH ? "HH" : "LH"
+        if sOn
+            f_tag(newTag, pH, true)
+    lastPH := pH
+if not na(pL)
+    if not na(lastPL)
+        string tg = pL > lastPL ? "HL" : "LL"
+        newTag := newTag == "" ? tg : newTag + " " + tg
+        if sOn
+            f_tag(tg, pL, false)
+    lastPL := pL
+
+// ============================================================================
+// NIVEAUX CLÉS
+// ============================================================================
+string G_K = "Key levels"
+bool   kOn    = input.bool(true, "Show key levels", group = G_K)
+bool   kD     = input.bool(true, "PDH / PDL", group = G_K)
+color  kDc    = input.color(#2962FF, "PDH / PDL color", group = G_K)
+bool   kW     = input.bool(true, "PWH / PWL", group = G_K)
+color  kWc    = input.color(#9C27B0, "PWH / PWL color", group = G_K)
+bool   kM     = input.bool(true, "PMH / PML", group = G_K)
+color  kMc    = input.color(#FF9800, "PMH / PML color", group = G_K)
+bool   kDO    = input.bool(true, "Day open", group = G_K)
+color  kDOc   = input.color(#787B86, "Day open color", group = G_K)
+bool   kWO    = input.bool(true, "Week open", group = G_K)
+color  kWOc   = input.color(#00BCD4, "Week open color", group = G_K)
+bool   kYO    = input.bool(true, "Year open", group = G_K)
+color  kYOc   = input.color(#E91E63, "Year open color", group = G_K)
+string kStyIn = input.string("Dashed", "Line style", options = ["Solid", "Dashed", "Dotted"], group = G_K)
+int    kExt   = input.int(15, "Right extension (bars)", minval = 0, maxval = 300, group = G_K)
+bool   kPrice = input.bool(true, "Price in labels", group = G_K)
+float  kMerge = input.float(0.3, "Label merge distance (× ATR 14)", minval = 0.0, step = 0.05, group = G_K, tooltip = "Niveaux plus proches que cette distance : une seule étiquette (ex. « PDL / Week open »).")
+string kSty   = kStyIn == "Solid" ? line.style_solid : kStyIn == "Dotted" ? line.style_dotted : line.style_dashed
+
+// niveaux de la période précédente (terminée) et ouverture de la période en cours : pas de repeinture
+[dH, dL, dT, dO] = request.security(syminfo.tickerid, "D", [high[1], low[1], time, open], lookahead = barmerge.lookahead_on)
+[wH, wL, wT, wO] = request.security(syminfo.tickerid, "W", [high[1], low[1], time, open], lookahead = barmerge.lookahead_on)
+[mH, mL, mT]     = request.security(syminfo.tickerid, "M", [high[1], low[1], time], lookahead = barmerge.lookahead_on)
+[yT, yO]         = request.security(syminfo.tickerid, "12M", [time, open], lookahead = barmerge.lookahead_on)
+
+var array<line>  kLines = array.new<line>()
+var array<label> kLbls  = array.new<label>()
+
+var array<string> kNm = array.new<string>()
+var array<float>  kY  = array.new<float>()
+var array<color>  kC  = array.new<color>()
+
+// ligne tout de suite ; étiquette mise en file pour fusionner les niveaux trop proches
+f_kl(int t0, float y, string nm, color c, int xr) =>
+    if not na(y) and not na(t0)
+        array.push(kLines, line.new(t0, y, xr, y, xloc = xloc.bar_time, color = c, style = kSty))
+        array.push(kNm, nm)
+        array.push(kY, y)
+        array.push(kC, c)
+
+if barstate.islast
+    for l in kLines
+        line.delete(l)
+    for lb in kLbls
+        label.delete(lb)
+    array.clear(kLines)
+    array.clear(kLbls)
+    array.clear(kNm)
+    array.clear(kY)
+    array.clear(kC)
+    if kOn
+        int xr = time + kExt * timeframe.in_seconds() * 1000
+        if kD
+            f_kl(dT, dH, "PDH", kDc, xr)
+            f_kl(dT, dL, "PDL", kDc, xr)
+        if kW
+            f_kl(wT, wH, "PWH", kWc, xr)
+            f_kl(wT, wL, "PWL", kWc, xr)
+        if kM
+            f_kl(mT, mH, "PMH", kMc, xr)
+            f_kl(mT, mL, "PML", kMc, xr)
+        if kDO and timeframe.in_seconds() < 86400
+            f_kl(dT, dO, "Day open", kDOc, xr)
+        if kWO and timeframe.in_seconds() < 604800
+            f_kl(wT, wO, "Week open", kWOc, xr)
+        if kYO
+            f_kl(yT, yO, "Year open", kYOc, xr)
+        // étiquettes : niveaux à moins de « Label merge » l'un de l'autre → une seule étiquette « PDL / Week open »
+        int n = array.size(kY)
+        if n > 0
+            array<int> idx = array.sort_indices(kY, order.descending)
+            float gap = kMerge * atr
+            int i = 0
+            while i < n
+                int   a  = array.get(idx, i)
+                string nm = array.get(kNm, a)
+                float y0 = array.get(kY, a)
+                int   j = i + 1
+                while j < n and y0 - array.get(kY, array.get(idx, j)) <= gap
+                    nm += " / " + array.get(kNm, array.get(idx, j))
+                    j += 1
+                color c = array.get(kC, a)
+                array.push(kLbls, label.new(xr, y0, nm + (kPrice ? "  " + str.tostring(y0, format.mintick) : ""), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = size.tiny))
+                i := j
+
+
+// ============================================================================
+// ALERTES
+// ============================================================================
+alertcondition(str.contains(newTag, "HH"), "New HH", "CX Struct : nouveau HH sur {{ticker}} ({{interval}})")
+alertcondition(str.contains(newTag, "HL"), "New HL", "CX Struct : nouveau HL sur {{ticker}} ({{interval}})")
+alertcondition(str.contains(newTag, "LH"), "New LH", "CX Struct : nouveau LH sur {{ticker}} ({{interval}})")
+alertcondition(str.contains(newTag, "LL"), "New LL", "CX Struct : nouveau LL sur {{ticker}} ({{interval}})")
