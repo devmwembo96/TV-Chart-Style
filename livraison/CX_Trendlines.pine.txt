@@ -19,7 +19,7 @@ int   look   = input.int(400, "Max line length (bars)", minval = 50, maxval = 15
 float tolM   = input.float(0.10, "Close tolerance (× ATR 14)", minval = 0.0, step = 0.05, group = G_P, tooltip = "Une clôture au-delà de la ligne de plus de cette marge invalide (ou casse) la ligne.")
 float wickM  = input.float(0.50, "Wick tolerance (× ATR 14)", minval = 0.0, step = 0.05, group = G_P, tooltip = "Une mèche qui dépasse la ligne de plus de cette marge l'invalide avant sa création.")
 float touchM = input.float(0.15, "Touch zone (× ATR 14)", minval = 0.0, step = 0.05, group = G_P)
-int   minT   = input.int(2, "Minimum touches", minval = 2, maxval = 6, group = G_P, tooltip = "2 = dès deux points. 3 = la ligne n'apparaît qu'après un troisième contact (plus fiable, moins de lignes).")
+int   minT   = input.int(3, "Minimum touches", minval = 2, maxval = 6, group = G_P, tooltip = "2 = dès deux points. 3 = la ligne n'apparaît qu'après un troisième contact (plus fiable, moins de lignes).")
 
 string G_D = "Display"
 bool  showSup = input.bool(true, "Supports (rising lows)", group = G_D)
