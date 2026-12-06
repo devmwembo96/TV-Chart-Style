@@ -220,6 +220,7 @@ color  kYOc   = input.color(#E91E63, "Year open color", group = G_K)
 string kStyIn = input.string("Dashed", "Line style", options = ["Solid", "Dashed", "Dotted"], group = G_K)
 int    kExt   = input.int(15, "Right extension (bars)", minval = 0, maxval = 300, group = G_K)
 bool   kPrice = input.bool(true, "Price in labels", group = G_K)
+float  kMerge = input.float(0.3, "Label merge distance (× ATR 14)", minval = 0.0, step = 0.05, group = G_K, tooltip = "Niveaux plus proches que cette distance : une seule étiquette (ex. « PDL / Week open »).")
 string kSty   = kStyIn == "Solid" ? line.style_solid : kStyIn == "Dotted" ? line.style_dotted : line.style_dashed
 
 // niveaux de la période précédente (terminée) et ouverture de la période en cours : pas de repeinture
@@ -231,10 +232,17 @@ string kSty   = kStyIn == "Solid" ? line.style_solid : kStyIn == "Dotted" ? line
 var array<line>  kLines = array.new<line>()
 var array<label> kLbls  = array.new<label>()
 
+var array<string> kNm = array.new<string>()
+var array<float>  kY  = array.new<float>()
+var array<color>  kC  = array.new<color>()
+
+// ligne tout de suite ; étiquette mise en file pour fusionner les niveaux trop proches
 f_kl(int t0, float y, string nm, color c, int xr) =>
     if not na(y) and not na(t0)
         array.push(kLines, line.new(t0, y, xr, y, xloc = xloc.bar_time, color = c, style = kSty))
-        array.push(kLbls, label.new(xr, y, nm + (kPrice ? "  " + str.tostring(y, format.mintick) : ""), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = size.small))
+        array.push(kNm, nm)
+        array.push(kY, y)
+        array.push(kC, c)
 
 if barstate.islast
     for l in kLines
@@ -243,6 +251,9 @@ if barstate.islast
         label.delete(lb)
     array.clear(kLines)
     array.clear(kLbls)
+    array.clear(kNm)
+    array.clear(kY)
+    array.clear(kC)
     if kOn
         int xr = time + kExt * timeframe.in_seconds() * 1000
         if kD
@@ -260,6 +271,23 @@ if barstate.islast
             f_kl(wT, wO, "Week open", kWOc, xr)
         if kYO
             f_kl(yT, yO, "Year open", kYOc, xr)
+        // étiquettes : niveaux à moins de « Label merge » l'un de l'autre → une seule étiquette « PDL / Week open »
+        int n = array.size(kY)
+        if n > 0
+            array<int> idx = array.sort_indices(kY, order.descending)
+            float gap = kMerge * atr
+            int i = 0
+            while i < n
+                int   a  = array.get(idx, i)
+                string nm = array.get(kNm, a)
+                float y0 = array.get(kY, a)
+                int   j = i + 1
+                while j < n and y0 - array.get(kY, array.get(idx, j)) <= gap
+                    nm += " / " + array.get(kNm, array.get(idx, j))
+                    j += 1
+                color c = array.get(kC, a)
+                array.push(kLbls, label.new(xr, y0, nm + (kPrice ? "  " + str.tostring(y0, format.mintick) : ""), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = size.small))
+                i := j
 
 // ============================================================================
 // ALERTES
