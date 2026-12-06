@@ -4,9 +4,13 @@
 //     chaque creux (pivot bas) au creux précédent → HL (plus haut) ou LL (plus bas). Étiquettes en tout petit.
 //   • Pivots confirmés après « Pivot right » bougies : pas de repeinture.
 //   • Niveaux clés : PDH / PDL, PWH / PWL, PMH / PML, ouverture du jour, de la semaine et de l'année.
+//   • FVG / IFVG : un seul de chaque — la FVG haussière la plus récente, la FVG baissière la plus récente,
+//     l'IFVG haussière et l'IFVG baissière les plus récentes. Une FVG affichée qui est renversée (clôture au-delà
+//     de son bord opposé) devient une IFVG ; la FVG qui la précédait est alors affichée à sa place.
+//     Une IFVG disparaît quand une clôture repasse de l'autre côté ; la précédente reprend sa place.
 
 //@version=6
-indicator("CX Structure", shorttitle = "CX Struct", overlay = true, max_lines_count = 500, max_labels_count = 500)
+indicator("CX Structure", shorttitle = "CX Struct", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 50)
 
 float atr = ta.atr(14)
 
@@ -140,9 +144,98 @@ if barstate.islast
 
 
 // ============================================================================
+// FVG / IFVG (un seul de chaque type : le plus récent encore valide)
+// ============================================================================
+string G_F = "FVG / IFVG"
+bool  fOn     = input.bool(true, "Show FVG", group = G_F)
+bool  iOn     = input.bool(true, "Show IFVG", group = G_F)
+float fMin    = input.float(0.0, "Min size (× ATR 14)", minval = 0.0, step = 0.05, group = G_F)
+int   fExt    = input.int(10, "Right extension (bars)", minval = 0, maxval = 200, group = G_F)
+color fBullC  = input.color(#089981, "Bullish FVG", group = G_F)
+color fBearC  = input.color(#F23645, "Bearish FVG", group = G_F)
+color iBullC  = input.color(#2962FF, "Bullish IFVG", group = G_F)
+color iBearC  = input.color(#FF9800, "Bearish IFVG", group = G_F)
+int   fTr     = input.int(82, "Fill transparency", minval = 0, maxval = 100, group = G_F)
+
+type Zone
+    float top
+    float bot
+    int   x
+
+var array<Zone> fBull = array.new<Zone>()      // FVG haussières valides (la dernière = affichée)
+var array<Zone> fBear = array.new<Zone>()
+var array<Zone> iBull = array.new<Zone>()      // IFVG haussières (FVG baissières renversées)
+var array<Zone> iBear = array.new<Zone>()      // IFVG baissières (FVG haussières renversées)
+bool newIBull = false
+bool newIBear = false
+
+f_cap(array<Zone> a) =>
+    if array.size(a) > 50
+        array.shift(a)
+
+if barstate.isconfirmed
+    // 1. IFVG invalidées : une clôture repasse de l'autre côté
+    if array.size(iBull) > 0
+        for k = array.size(iBull) - 1 to 0
+            if close < array.get(iBull, k).bot
+                array.remove(iBull, k)
+    if array.size(iBear) > 0
+        for k = array.size(iBear) - 1 to 0
+            if close > array.get(iBear, k).top
+                array.remove(iBear, k)
+    // 2. FVG renversées : clôture au-delà du bord opposé ; seule la FVG affichée (la plus récente) devient IFVG
+    if array.size(fBull) > 0
+        for k = array.size(fBull) - 1 to 0
+            Zone z = array.get(fBull, k)
+            if close < z.bot
+                bool shown = k == array.size(fBull) - 1
+                array.remove(fBull, k)
+                if shown
+                    array.push(iBear, z)
+                    newIBear := true
+                    f_cap(iBear)
+    if array.size(fBear) > 0
+        for k = array.size(fBear) - 1 to 0
+            Zone z = array.get(fBear, k)
+            if close > z.top
+                bool shown = k == array.size(fBear) - 1
+                array.remove(fBear, k)
+                if shown
+                    array.push(iBull, z)
+                    newIBull := true
+                    f_cap(iBull)
+    // 3. nouvelles FVG
+    float minSz = fMin * nz(atr)
+    if low > high[2] and low - high[2] >= minSz
+        array.push(fBull, Zone.new(low, high[2], bar_index - 2))
+        f_cap(fBull)
+    if high < low[2] and low[2] - high >= minSz
+        array.push(fBear, Zone.new(low[2], high, bar_index - 2))
+        f_cap(fBear)
+
+var array<box> fBoxes = array.new<box>()
+f_zone(array<Zone> a, color c, string txt) =>
+    if array.size(a) > 0
+        Zone z = array.last(a)
+        array.push(fBoxes, box.new(z.x, z.top, bar_index + fExt, z.bot, border_color = color.new(c, 40), bgcolor = color.new(c, fTr), text = txt, text_size = size.tiny, text_color = c, text_halign = text.align_right))
+
+if barstate.islast
+    for b in fBoxes
+        box.delete(b)
+    array.clear(fBoxes)
+    if fOn
+        f_zone(fBull, fBullC, "FVG")
+        f_zone(fBear, fBearC, "FVG")
+    if iOn
+        f_zone(iBull, iBullC, "IFVG")
+        f_zone(iBear, iBearC, "IFVG")
+
+// ============================================================================
 // ALERTES
 // ============================================================================
 alertcondition(str.contains(newTag, "HH"), "New HH", "CX Struct : nouveau HH sur {{ticker}} ({{interval}})")
 alertcondition(str.contains(newTag, "HL"), "New HL", "CX Struct : nouveau HL sur {{ticker}} ({{interval}})")
 alertcondition(str.contains(newTag, "LH"), "New LH", "CX Struct : nouveau LH sur {{ticker}} ({{interval}})")
 alertcondition(str.contains(newTag, "LL"), "New LL", "CX Struct : nouveau LL sur {{ticker}} ({{interval}})")
+alertcondition(newIBull, "New bullish IFVG", "CX Struct : FVG baissière renversée → IFVG haussière sur {{ticker}} ({{interval}})")
+alertcondition(newIBear, "New bearish IFVG", "CX Struct : FVG haussière renversée → IFVG baissière sur {{ticker}} ({{interval}})")
