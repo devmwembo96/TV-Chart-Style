@@ -239,14 +239,20 @@ if barstate.islast
                 else
                     dn -= 1
                     acc += vd
-            int x0 = vpPlace == "Period start" ? bar_index - (n - 1) : bar_index + vpOff
+            bool  right = vpPlace == "Right of price"
+            int   xS = bar_index - (n - 1)                 // début de la période
+            int   xR = bar_index + vpOff + vpW             // bord droit du profil (mode à droite)
             for r = 0 to vpRows - 1
                 int w = int(math.round(array.get(rv, r) / maxV * vpW))
                 if w > 0
                     color c = r == poc ? vpPocC : r >= dn and r <= up ? vpVaC : vpC
-                    array.push(vpBoxes, box.new(x0, lo + (r + 1) * rs, x0 + w, lo + r * rs, border_color = color.new(c, 100), bgcolor = color.new(c, vpTr)))
+                    // à droite : barres collées au bord droit, tournées vers la gauche (vers le prix)
+                    int bx1 = right ? xR - w : xS
+                    int bx2 = right ? xR : xS + w
+                    array.push(vpBoxes, box.new(bx1, lo + (r + 1) * rs, bx2, lo + r * rs, border_color = color.new(c, 100), bgcolor = color.new(c, vpTr)))
             if vpLines
-                int xe = vpPlace == "Period start" ? bar_index + 5 : x0 + vpW + 2
-                f_vpLine(x0, xe, lo + (poc + 0.5) * rs, "POC", vpPocC)
-                f_vpLine(x0, xe, lo + (up + 1) * rs, "VAH", vpVaC)
-                f_vpLine(x0, xe, lo + dn * rs, "VAL", vpVaC)
+                // POC / VAH / VAL : du début de la période, à travers le graphique, jusqu'au profil
+                int xe = right ? xR : bar_index + 5
+                f_vpLine(xS, xe, lo + (poc + 0.5) * rs, "POC", vpPocC)
+                f_vpLine(xS, xe, lo + (up + 1) * rs, "VAH", vpVaC)
+                f_vpLine(xS, xe, lo + dn * rs, "VAL", vpVaC)
