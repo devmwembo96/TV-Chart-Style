@@ -112,46 +112,54 @@ color lqC   = input.color(#90A4AE, "Color", group = G_L)
 
 var array<float> lqHL = array.new<float>()
 var array<int>   lqHB = array.new<int>()
+var array<int>   lqHT = array.new<int>()      // heure du sommet (dessin en temps : pas de limite d'historique)
 var array<float> lqLL = array.new<float>()
 var array<int>   lqLB = array.new<int>()
+var array<int>   lqLT = array.new<int>()
 float lqPH = ta.pivothigh(high, lqLen, lqLen)
 float lqPL = ta.pivotlow(low, lqLen, lqLen)
 if not na(lqPH)
     array.push(lqHL, lqPH)
     array.push(lqHB, bar_index - lqLen)
+    array.push(lqHT, time[lqLen])
 if not na(lqPL)
     array.push(lqLL, lqPL)
     array.push(lqLB, bar_index - lqLen)
+    array.push(lqLT, time[lqLen])
 // un niveau pris (mèche au-delà) disparaît, quel que soit son âge
 if array.size(lqHL) > 0
     for k = array.size(lqHL) - 1 to 0
         if high > array.get(lqHL, k) and bar_index - lqLen > array.get(lqHB, k)
             array.remove(lqHL, k)
             array.remove(lqHB, k)
+            array.remove(lqHT, k)
 if array.size(lqLL) > 0
     for k = array.size(lqLL) - 1 to 0
         if low < array.get(lqLL, k) and bar_index - lqLen > array.get(lqLB, k)
             array.remove(lqLL, k)
             array.remove(lqLB, k)
+            array.remove(lqLT, k)
 while array.size(lqHL) > 40
     array.shift(lqHL)
     array.shift(lqHB)
+    array.shift(lqHT)
 while array.size(lqLL) > 40
     array.shift(lqLL)
     array.shift(lqLB)
+    array.shift(lqLT)
 
 var array<line>  lqLines = array.new<line>()
 var array<label> lqLbls  = array.new<label>()
-f_lq(array<float> lv, array<int> lb, string nm) =>
+f_lq(array<float> lv, array<int> lt, string nm) =>
     int n = array.size(lv)
     if n > 0
         for k = 0 to math.min(n, lqMax) - 1
             float y  = array.get(lv, n - 1 - k)
-            int   x0 = math.max(array.get(lb, n - 1 - k), bar_index - 9500)
-            int   xe = bar_index + lqExt
-            array.push(lqLines, line.new(x0, y, xe, y, color = color.new(lqC, 40), style = line.style_dotted))
+            int   x0 = array.get(lt, n - 1 - k)
+            int   xe = time + lqExt * timeframe.in_seconds() * 1000
+            array.push(lqLines, line.new(x0, y, xe, y, xloc = xloc.bar_time, color = color.new(lqC, 40), style = line.style_dotted))
             if lqLbl
-                array.push(lqLbls, label.new(xe, y, nm, style = label.style_label_left, color = color.new(lqC, 100), textcolor = lqC, size = size.tiny))
+                array.push(lqLbls, label.new(xe, y, nm, xloc = xloc.bar_time, style = label.style_label_left, color = color.new(lqC, 100), textcolor = lqC, size = size.tiny))
 if barstate.islast
     for l in lqLines
         line.delete(l)
@@ -160,8 +168,8 @@ if barstate.islast
     array.clear(lqLines)
     array.clear(lqLbls)
     if lqOn
-        f_lq(lqHL, lqHB, "BSL")
-        f_lq(lqLL, lqLB, "SSL")
+        f_lq(lqHL, lqHT, "BSL")
+        f_lq(lqLL, lqLT, "SSL")
 
 // ============================================================================
 // VOLUME PROFILE
