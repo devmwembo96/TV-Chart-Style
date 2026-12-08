@@ -1,61 +1,14 @@
 ﻿// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
-// CX Structure · HH / HL / LH / LL + niveaux clés
-//   • Structure : chaque sommet (pivot haut) est comparé au sommet précédent → HH (plus haut) ou LH (plus bas) ;
-//     chaque creux (pivot bas) au creux précédent → HL (plus haut) ou LL (plus bas). Étiquettes en tout petit.
-//   • Pivots confirmés après « Pivot right » bougies : pas de repeinture.
+// CX Structure · niveaux clés + liquidité BSL / SSL + volume profile
 //   • Niveaux clés : PDH / PDL, PWH / PWL, PMH / PML, ouverture du jour, de la semaine et de l'année.
-//   • FVG / IFVG : un seul de chaque — la FVG haussière la plus récente, la FVG baissière la plus récente,
-//     l'IFVG haussière et l'IFVG baissière les plus récentes. Une FVG affichée qui est renversée (clôture au-delà
-//     de son bord opposé) devient une IFVG ; la FVG qui la précédait est alors affichée à sa place.
-//     Une IFVG disparaît quand une clôture repasse de l'autre côté ; la précédente reprend sa place.
-//   • CRT piège : bougie qui prend le bas (haut) de la précédente et clôture dans l'autre sens ; niveaux CRT H / CRT L.
-//   • CRT Daily : C1 = avant-dernier jour, C2 = dernier jour terminé ; C2 prend un côté de C1 et clôture dedans.
-//     C1 haut / bas, 0,5 et mèche C2 projetés ; ✓ cible atteinte (autre côté de C1), ✗ clôture au-delà de la mèche C2.
+//   • Liquidité au repos : sommets de swing non pris = BSL, creux non pris = SSL ; un niveau disparaît dès qu'une
+//     mèche le dépasse. Seuls les N plus récents de chaque côté sont tracés.
 //   • Volume profile : jour, semaine ou N dernières bougies ; POC, zone de valeur (VAH / VAL).
 
 //@version=6
 indicator("CX Structure", shorttitle = "CX Struct", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 200, max_bars_back = 2000)
 
 float atr = ta.atr(14)
-
-// ============================================================================
-// STRUCTURE HH / HL / LH / LL
-// ============================================================================
-string G_S = "Structure"
-bool  sOn   = input.bool(true, "Show HH / HL / LH / LL", group = G_S)
-int   sL    = input.int(5, "Pivot left (bars)", minval = 1, maxval = 50, group = G_S)
-int   sR    = input.int(5, "Pivot right / confirmation (bars)", minval = 1, maxval = 50, group = G_S)
-color sUp   = input.color(#089981, "HH / HL color", group = G_S)
-color sDn   = input.color(#F23645, "LH / LL color", group = G_S)
-int   sKeep = input.int(150, "Labels kept", minval = 10, maxval = 400, group = G_S)
-
-var float lastPH = na
-var float lastPL = na
-var array<label> sLbls = array.new<label>()
-string newTag = ""
-
-float pH = ta.pivothigh(high, sL, sR)
-float pL = ta.pivotlow(low, sL, sR)
-
-f_tag(string txt, float y, bool top) =>
-    color c = txt == "HH" or txt == "HL" ? sUp : sDn
-    array.push(sLbls, label.new(bar_index - sR, y, txt, style = top ? label.style_label_down : label.style_label_up, color = color.new(c, 100), textcolor = c, size = size.tiny))
-    if array.size(sLbls) > sKeep
-        label.delete(array.shift(sLbls))
-
-if not na(pH)
-    if not na(lastPH)
-        newTag := pH > lastPH ? "HH" : "LH"
-        if sOn
-            f_tag(newTag, pH, true)
-    lastPH := pH
-if not na(pL)
-    if not na(lastPL)
-        string tg = pL > lastPL ? "HL" : "LL"
-        newTag := newTag == "" ? tg : newTag + " " + tg
-        if sOn
-            f_tag(tg, pL, false)
-    lastPL := pL
 
 // ============================================================================
 // NIVEAUX CLÉS
@@ -146,189 +99,69 @@ if barstate.islast
                 array.push(kLbls, label.new(xr, y0, nm + (kPrice ? "  " + str.tostring(y0, format.mintick) : ""), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = size.tiny))
                 i := j
 
-
 // ============================================================================
-// FVG / IFVG (un seul de chaque type : le plus récent encore valide)
+// LIQUIDITÉ AU REPOS (BSL / SSL)
 // ============================================================================
-string G_F = "FVG / IFVG"
-bool  fOn     = input.bool(true, "Show FVG", group = G_F)
-bool  iOn     = input.bool(true, "Show IFVG", group = G_F)
-float fMin    = input.float(0.15, "Min size (× ATR 14)", minval = 0.0, step = 0.05, group = G_F)
-int   fExt    = input.int(10, "Right extension (bars)", minval = 0, maxval = 200, group = G_F)
-color fBullC  = input.color(#089981, "Bullish FVG", group = G_F)
-color fBearC  = input.color(#F23645, "Bearish FVG", group = G_F)
-color iBullC  = input.color(#2962FF, "Bullish IFVG", group = G_F)
-color iBearC  = input.color(#FF9800, "Bearish IFVG", group = G_F)
-int   fTr     = input.int(82, "Fill transparency", minval = 0, maxval = 100, group = G_F)
+string G_L = "Liquidity (BSL / SSL)"
+bool  lqOn  = input.bool(true, "Show BSL / SSL", group = G_L)
+int   lqLen = input.int(21, "Swing length", minval = 3, maxval = 100, group = G_L)
+int   lqMax = input.int(6, "Max levels per side", minval = 1, maxval = 25, group = G_L)
+int   lqExt = input.int(10, "Right extension (bars)", minval = 0, maxval = 100, group = G_L)
+bool  lqLbl = input.bool(true, "BSL / SSL labels", group = G_L)
+color lqC   = input.color(#90A4AE, "Color", group = G_L)
 
-type Zone
-    float top
-    float bot
-    int   x
+var array<float> lqHL = array.new<float>()
+var array<int>   lqHB = array.new<int>()
+var array<float> lqLL = array.new<float>()
+var array<int>   lqLB = array.new<int>()
+float lqPH = ta.pivothigh(high, lqLen, lqLen)
+float lqPL = ta.pivotlow(low, lqLen, lqLen)
+if not na(lqPH)
+    array.push(lqHL, lqPH)
+    array.push(lqHB, bar_index - lqLen)
+if not na(lqPL)
+    array.push(lqLL, lqPL)
+    array.push(lqLB, bar_index - lqLen)
+// un niveau pris (mèche au-delà) disparaît, quel que soit son âge
+if array.size(lqHL) > 0
+    for k = array.size(lqHL) - 1 to 0
+        if high > array.get(lqHL, k) and bar_index - lqLen > array.get(lqHB, k)
+            array.remove(lqHL, k)
+            array.remove(lqHB, k)
+if array.size(lqLL) > 0
+    for k = array.size(lqLL) - 1 to 0
+        if low < array.get(lqLL, k) and bar_index - lqLen > array.get(lqLB, k)
+            array.remove(lqLL, k)
+            array.remove(lqLB, k)
+while array.size(lqHL) > 40
+    array.shift(lqHL)
+    array.shift(lqHB)
+while array.size(lqLL) > 40
+    array.shift(lqLL)
+    array.shift(lqLB)
 
-var array<Zone> fBull = array.new<Zone>()      // FVG haussières valides (la dernière = affichée)
-var array<Zone> fBear = array.new<Zone>()
-var array<Zone> iBull = array.new<Zone>()      // IFVG haussières (FVG baissières renversées)
-var array<Zone> iBear = array.new<Zone>()      // IFVG baissières (FVG haussières renversées)
-bool newIBull = false
-bool newIBear = false
-
-f_cap(array<Zone> a) =>
-    if array.size(a) > 50
-        array.shift(a)
-
-if barstate.isconfirmed
-    // 1. IFVG invalidées : une clôture repasse de l'autre côté
-    if array.size(iBull) > 0
-        for k = array.size(iBull) - 1 to 0
-            if close < array.get(iBull, k).bot
-                array.remove(iBull, k)
-    if array.size(iBear) > 0
-        for k = array.size(iBear) - 1 to 0
-            if close > array.get(iBear, k).top
-                array.remove(iBear, k)
-    // 2. FVG renversées : clôture au-delà du bord opposé ; seule la FVG affichée (la plus récente) devient IFVG
-    if array.size(fBull) > 0
-        for k = array.size(fBull) - 1 to 0
-            Zone z = array.get(fBull, k)
-            if close < z.bot
-                bool shown = k == array.size(fBull) - 1
-                array.remove(fBull, k)
-                if shown
-                    array.push(iBear, z)
-                    newIBear := true
-                    f_cap(iBear)
-    if array.size(fBear) > 0
-        for k = array.size(fBear) - 1 to 0
-            Zone z = array.get(fBear, k)
-            if close > z.top
-                bool shown = k == array.size(fBear) - 1
-                array.remove(fBear, k)
-                if shown
-                    array.push(iBull, z)
-                    newIBull := true
-                    f_cap(iBull)
-    // 3. nouvelles FVG
-    float minSz = fMin * nz(atr)
-    if low > high[2] and low - high[2] >= minSz
-        array.push(fBull, Zone.new(low, high[2], bar_index - 2))
-        f_cap(fBull)
-    if high < low[2] and low[2] - high >= minSz
-        array.push(fBear, Zone.new(low[2], high, bar_index - 2))
-        f_cap(fBear)
-
-var array<box> fBoxes = array.new<box>()
-f_zone(array<Zone> a, color c, string txt) =>
-    if array.size(a) > 0
-        Zone z = array.last(a)
-        array.push(fBoxes, box.new(z.x, z.top, bar_index + fExt, z.bot, border_color = color.new(c, 40), bgcolor = color.new(c, fTr), text = txt, text_size = size.tiny, text_color = c, text_halign = text.align_right))
-
+var array<line>  lqLines = array.new<line>()
+var array<label> lqLbls  = array.new<label>()
+f_lq(array<float> lv, array<int> lb, string nm) =>
+    int n = array.size(lv)
+    if n > 0
+        for k = 0 to math.min(n, lqMax) - 1
+            float y  = array.get(lv, n - 1 - k)
+            int   x0 = math.max(array.get(lb, n - 1 - k), bar_index - 9500)
+            int   xe = bar_index + lqExt
+            array.push(lqLines, line.new(x0, y, xe, y, color = color.new(lqC, 40), style = line.style_dotted))
+            if lqLbl
+                array.push(lqLbls, label.new(xe, y, nm, style = label.style_label_left, color = color.new(lqC, 100), textcolor = lqC, size = size.tiny))
 if barstate.islast
-    for b in fBoxes
-        box.delete(b)
-    array.clear(fBoxes)
-    if fOn
-        f_zone(fBull, fBullC, "FVG")
-        f_zone(fBear, fBearC, "FVG")
-    if iOn
-        f_zone(iBull, iBullC, "IFVG")
-        f_zone(iBear, iBearC, "IFVG")
-
-// ============================================================================
-// CRT PIÈGE (bougies du graphique)
-// ============================================================================
-string G_CR = "CRT trap (chart)"
-bool   crOn    = input.bool(true, "Show CRT traps", group = G_CR)
-int    crLen   = input.int(20, "Length (bars)", minval = 1, maxval = 300, group = G_CR)
-bool   crClear = input.bool(true, "Clear previous CRT when a new trap forms", group = G_CR)
-bool   crBar   = input.bool(false, "Color trap candles", group = G_CR)
-color  crBullC = input.color(#00BCD4, "Bullish trap", group = G_CR)
-color  crBearC = input.color(#FF9800, "Bearish trap", group = G_CR)
-bool   crtBull = crOn and barstate.isconfirmed and low < low[1] and close > open
-bool   crtBear = crOn and barstate.isconfirmed and high > high[1] and close < open
-var array<line>  crLines = array.new<line>()
-var array<label> crLbls  = array.new<label>()
-if crtBull or crtBear
-    if crClear
-        for l in crLines
-            line.delete(l)
-        for lb in crLbls
-            label.delete(lb)
-        array.clear(crLines)
-        array.clear(crLbls)
-    color c = crtBull ? crBullC : crBearC
-    array.push(crLines, line.new(bar_index, high, bar_index + crLen, high, color = c, style = line.style_dotted))
-    array.push(crLines, line.new(bar_index, low, bar_index + crLen, low, color = c, style = line.style_dotted))
-    array.push(crLbls, label.new(bar_index + crLen, high, "CRT H", style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = size.tiny))
-    array.push(crLbls, label.new(bar_index + crLen, low, "CRT L", style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = size.tiny))
-    array.push(crLbls, label.new(bar_index, crtBull ? low : high, "CRT", style = crtBull ? label.style_label_up : label.style_label_down, color = color.new(c, 100), textcolor = c, size = size.tiny))
-    while array.size(crLines) > 60
-        line.delete(array.shift(crLines))
-    while array.size(crLbls) > 90
-        label.delete(array.shift(crLbls))
-barcolor(crBar and crtBull ? crBullC : crBar and crtBear ? crBearC : na, title = "CRT trap candle")
-
-// ============================================================================
-// CRT DAILY (modèle C1 / C2 en D1)
-// ============================================================================
-string G_CD = "CRT Daily"
-bool   cdOn   = input.bool(true, "Show CRT Daily", group = G_CD)
-color  cdC    = input.color(#FF9800, "Color", group = G_CD)
-bool   cdEq   = input.bool(true, "Equilibrium (0.5)", group = G_CD)
-int    cdKeep = input.int(3, "CRT kept", minval = 1, maxval = 20, group = G_CD)
-
-type DCrt
-    int   dir
-    float h1
-    float l1
-    float x2
-    bool  live
-    line  lH
-    line  lL
-    line  lX
-    line  lE
-    label lb
-
-var array<DCrt> dcrts = array.new<DCrt>()
-// C1 = avant-dernier jour terminé, C2 = dernier jour terminé (pas de repeinture)
-[d1H, d1L, d2H, d2L, d2C, d1T] = request.security(syminfo.tickerid, "D", [high[2], low[2], high[1], low[1], close[1], time[2]], lookahead = barmerge.lookahead_on)
-bool newDay = timeframe.change("D")
-int  cdDir = 0
-if cdOn and newDay and timeframe.in_seconds() < 86400 and not na(d1H)
-    if d2L < d1L and d2C > d1L and d2C < d1H
-        cdDir := 1
-    else if d2H > d1H and d2C < d1H and d2C > d1L
-        cdDir := -1
-if cdDir != 0
-    for o in dcrts
-        o.live := false
-    float x2 = cdDir == 1 ? d2L : d2H
-    line a = line.new(d1T, d1H, time, d1H, xloc = xloc.bar_time, color = cdC)
-    line b = line.new(d1T, d1L, time, d1L, xloc = xloc.bar_time, color = cdC)
-    line x = line.new(d1T, x2, time, x2, xloc = xloc.bar_time, color = color.new(cdC, 30), style = line.style_dotted)
-    line e = cdEq ? line.new(d1T, (d1H + d1L) / 2, time, (d1H + d1L) / 2, xloc = xloc.bar_time, color = color.new(cdC, 50), style = line.style_dashed) : na
-    label lb = label.new(time, cdDir == 1 ? d1H : d1L, "CRT D1 " + (cdDir == 1 ? "▲" : "▼"), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(cdC, 100), textcolor = cdC, size = size.tiny)
-    array.push(dcrts, DCrt.new(cdDir, d1H, d1L, x2, true, a, b, x, e, lb))
-    if array.size(dcrts) > cdKeep
-        DCrt o = array.shift(dcrts)
-        line.delete(o.lH)
-        line.delete(o.lL)
-        line.delete(o.lX)
-        line.delete(o.lE)
-        label.delete(o.lb)
-// la CRT vivante s'étend ; fin quand la cible (autre côté de C1) ou la mèche C2 est franchie
-for o in dcrts
-    if o.live
-        bool hitT = o.dir == 1 ? high >= o.h1 : low <= o.l1
-        bool hitS = o.dir == 1 ? close < o.x2 : close > o.x2
-        line.set_x2(o.lH, time)
-        line.set_x2(o.lL, time)
-        line.set_x2(o.lX, time)
-        line.set_x2(o.lE, time)
-        label.set_x(o.lb, time)
-        if barstate.isconfirmed and (hitT or hitS)
-            o.live := false
-            label.set_text(o.lb, label.get_text(o.lb) + (hitT ? " ✓" : " ✗"))
+    for l in lqLines
+        line.delete(l)
+    for b in lqLbls
+        label.delete(b)
+    array.clear(lqLines)
+    array.clear(lqLbls)
+    if lqOn
+        f_lq(lqHL, lqHB, "BSL")
+        f_lq(lqLL, lqLB, "SSL")
 
 // ============================================================================
 // VOLUME PROFILE
@@ -416,16 +249,3 @@ if barstate.islast
                 f_vpLine(x0, xe, lo + (poc + 0.5) * rs, "POC", vpPocC)
                 f_vpLine(x0, xe, lo + (up + 1) * rs, "VAH", vpVaC)
                 f_vpLine(x0, xe, lo + dn * rs, "VAL", vpVaC)
-
-// ============================================================================
-// ALERTES
-// ============================================================================
-alertcondition(str.contains(newTag, "HH"), "New HH", "CX Struct : nouveau HH sur {{ticker}} ({{interval}})")
-alertcondition(str.contains(newTag, "HL"), "New HL", "CX Struct : nouveau HL sur {{ticker}} ({{interval}})")
-alertcondition(str.contains(newTag, "LH"), "New LH", "CX Struct : nouveau LH sur {{ticker}} ({{interval}})")
-alertcondition(str.contains(newTag, "LL"), "New LL", "CX Struct : nouveau LL sur {{ticker}} ({{interval}})")
-alertcondition(newIBull, "New bullish IFVG", "CX Struct : FVG baissière renversée → IFVG haussière sur {{ticker}} ({{interval}})")
-alertcondition(newIBear, "New bearish IFVG", "CX Struct : FVG haussière renversée → IFVG baissière sur {{ticker}} ({{interval}})")
-alertcondition(crtBull, "Bullish CRT trap", "CX Struct : CRT piège haussier sur {{ticker}} ({{interval}})")
-alertcondition(crtBear, "Bearish CRT trap", "CX Struct : CRT piège baissier sur {{ticker}} ({{interval}})")
-alertcondition(cdDir != 0, "CRT Daily", "CX Struct : nouvelle CRT Daily sur {{ticker}}")
