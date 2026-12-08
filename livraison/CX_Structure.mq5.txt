@@ -85,8 +85,8 @@ input int    VpN        = 300;               // Last N bars
 input int    VpRows     = 40;                // Rows
 input double VpVa       = 70.0;              // Value area (%)
 input ENUM_VPPL VpPlace = VpRight;           // Placement
-input int    VpW        = 40;                // Max width (bars)
-input int    VpOff      = 45;                // Distance from price (bars, à droite)
+input int    VpW        = 40;                // Max width (bars, mode Period start)
+input int    VpWpx      = 140;               // Profile width (pixels, collé au bord droit)
 input color  VpC        = C'120,123,134';    // Profile
 input color  VpVaC      = C'41,98,255';      // Value area
 input color  VpPocC     = C'255,152,0';      // POC
@@ -101,6 +101,9 @@ input color  FbC        = C'120,123,134';    // Levels
 input color  FbOteC     = C'0,188,212';      // OTE zone
 input color  FbCfC      = C'255,202,40';     // OTE with confluence
 input bool   FbCf       = true;              // Confluence (key levels, BSL / SSL, POC)
+
+input group "Affichage"
+input bool   LblBg      = true;              // Fond sous les étiquettes (lisibilité)
 
 input group "Alertes et calcul"
 input bool   InpSrvUsDst = true;             // Le courtier suit l'heure d'été US (GMT+2 / GMT+3)
@@ -726,6 +729,10 @@ OLbl     dLb[];
 int      gCalcN = -1;
 uint     gCalcTick = 0;
 double   gPocDay = NA;
+//--- profil collé au bord droit de l'écran (dessiné en pixels)
+struct VRow { double top, bot, frac; uint c; };
+VRow     gVR[];
+#define  XEDGE 1.0e9                             // x « jusqu'au bord droit » (lignes)
 
 string TfName(ENUM_TIMEFRAMES tf)
   {
@@ -894,7 +901,7 @@ void KAdd(bool on, datetime t0, double y, string nm, color c, double xe, string 
 
 void Recalc()
   {
-   ArrayFree(dLn); ArrayFree(dBx); ArrayFree(dLb);
+   ArrayFree(dLn); ArrayFree(dBx); ArrayFree(dLb); ArrayFree(gVR);
    int L = gN - 1;
    double atr = Atr14(L);
    string kN[]; double kY[]; uint kC[];
@@ -1015,18 +1022,23 @@ void Recalc()
            }
          gPocDay = lo + (poc + 0.5) * rs;
          bool right = VpPlace == VpRight;
-         int xS = start, xR = L + VpOff + VpW;
+         int xS = start;
          for(int r = 0; r < VpRows; r++)
            {
-            int w = (int)MathRound(rv[r] / rv[poc] * VpW);
-            if(w <= 0) continue;
             color c = r == poc ? VpPocC : (r >= dnR && r <= upR) ? VpVaC : VpC;
-            // à droite : barres collées au bord droit, tournées vers le prix
-            DB(right ? xR - w : xS, lo + (r + 1) * rs, right ? xR : xS + w, lo + r * rs, A(c, VpTr), 0, "", 0);
+            if(right)
+              {
+               // à droite : barres collées au bord droit de l'écran, tournées vers le prix
+               VRow v; v.top = lo + (r + 1) * rs; v.bot = lo + r * rs; v.frac = rv[r] / rv[poc]; v.c = A(c, VpTr);
+               Push(gVR, v);
+               continue;
+              }
+            int w = (int)MathRound(rv[r] / rv[poc] * VpW);
+            if(w > 0) DB(xS, lo + (r + 1) * rs, xS + w, lo + r * rs, A(c, VpTr), 0, "", 0);
            }
          if(VpLines)
            {
-            double xe = right ? xR : L + 5;
+            double xe = right ? XEDGE : L + 5;
             double yP = gPocDay, yH = lo + (upR + 1) * rs, yL = lo + dnR * rs;
             DL(xS, yP, xe, yP, A(VpPocC, 0), sol, 1); DT(xe, yP, "POC  " + Px2(yP), A(VpPocC, 0));
             DL(xS, yH, xe, yH, A(VpVaC, 0), dsh, 1);  DT(xe, yH, "VAH  " + Px2(yH), A(VpVaC, 0));
@@ -1079,12 +1091,38 @@ void ModRender()
       gCalcN = gN;
       gCalcTick = GetTickCount();
      }
+   //--- profil collé au bord droit ; tout le reste s'arrête à sa gauche
+   int vpW = ArraySize(gVR) > 0 ? Px(VpWpx) : 0;
+   int xR  = gW - Px(2);
+   int edge = gW - Px(4) - (vpW > 0 ? vpW + Px(6) : 0);
+   for(int i = 0; i < ArraySize(gVR); i++)
+     {
+      int y1 = (int)MathRound(YofPrice(gVR[i].top)), y2 = (int)MathRound(YofPrice(gVR[i].bot));
+      int w = (int)MathRound(gVR[i].frac * vpW);
+      if(w > 0) FillRect(xR - w, y1, xR, MathMax(y1, y2 - 1), gVR[i].c);
+     }
    for(int i = 0; i < ArraySize(dBx); i++) DrawBoxObj(dBx[i]);
    for(int i = 0; i < ArraySize(dLn); i++)
      {
       double y1 = MathRound(YofPrice(dLn[i].y1)), y2 = MathRound(YofPrice(dLn[i].y2));
       if((y1 < -50 && y2 < -50) || (y1 > gHh + 50 && y2 > gHh + 50)) continue;
-      DrawLine(MathRound(XofBar(dLn[i].x1)), y1, MathRound(XofBar(dLn[i].x2)), y2, dLn[i].st, MathMax(1, (int)MathFloor(dLn[i].w * gDpi)), dLn[i].c);
+      double xa = MathRound(XofBar(dLn[i].x1));
+      double xb = dLn[i].x2 >= XEDGE ? edge : MathRound(XofBar(dLn[i].x2));
+      DrawLine(xa, y1, xb, y2, dLn[i].st, MathMax(1, (int)MathFloor(dLn[i].w * gDpi)), dLn[i].c);
      }
-   for(int i = 0; i < ArraySize(dLb); i++) DrawLbl(dLb[i]);
+   //--- étiquettes : jamais coupées par le bord droit ; fond discret pour la lisibilité
+   uint lb = gDark ? ColorToARGB(C'19,23,34', 190) : ColorToARGB(clrWhite, 200);
+   for(int i = 0; i < ArraySize(dLb); i++)
+     {
+      OLbl o = dLb[i];
+      if(LblBg) o.bg = lb;
+      SetFontSz(o.sz, LblBg);
+      int tw = 0, th = 0;
+      gCv.TextSize(o.txt, tw, th);
+      double ax = o.x >= XEDGE ? edge : XofBar(o.x);
+      double need = ax + Px(3) + tw + 2 * Px(4);
+      if(need > edge) ax = edge - (tw + 2 * Px(4)) - Px(3);
+      o.x = gT0 + (ax - gX0) / gSp;
+      DrawLbl(o);
+     }
   }
