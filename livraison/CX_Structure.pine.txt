@@ -124,8 +124,14 @@ bool  swOn   = input.bool(true, "Sweep ✓ (volume-confirmed)", group = G_SW)
 float swVolM = input.float(1.2, "Sweep : volume ≥ × average 20", minval = 0.5, step = 0.1, group = G_SW, tooltip = "Sans volume (certains CFD), la condition de volume est ignorée.")
 color swUpC  = input.color(#089981, "Sweep SSL (bullish)", group = G_SW)
 color swDnC  = input.color(#F23645, "Sweep BSL (bearish)", group = G_SW)
-bool  tgOn   = input.bool(true, "Target after sweep", group = G_SW)
-color tgC    = input.color(#FFCA28, "Target color", group = G_SW)
+bool  tgOn    = input.bool(true, "Signals : position after Sweep ✓ (SL / Cible)", group = G_SW)
+bool  tsTable = input.bool(true, "Stats table (winrate, RR)", group = G_SW)
+float tsBuf   = input.float(0.1, "SL buffer beyond sweep wick (× ATR 14)", minval = 0.0, step = 0.05, group = G_SW)
+float tsMinR  = input.float(1.0, "Min RR to take the trade", minval = 0.0, step = 0.1, group = G_SW, tooltip = "Pas de position si la Cible est trop proche (RR < cette valeur).")
+int   tsRows  = input.int(5, "Recent trades in table", minval = 0, maxval = 15, group = G_SW)
+color tgC     = input.color(#FFCA28, "Target color", group = G_SW)
+color tsBullC = input.color(#00E6A8, "BUY / gain", group = G_SW)
+color tsBearC = input.color(#FF3B69, "SELL / loss", group = G_SW)
 
 string G_LG = "Leg profile (last pivot → now)"
 bool  lgOn   = input.bool(true, "Show leg profile", group = G_LG)
@@ -239,12 +245,59 @@ if swOn and swDn
 while array.size(swLbls) > 20
     label.delete(array.shift(swLbls))
 
-// cible après un Sweep ✓ : POC de la jambe, sinon liquidité opposée la plus proche
-var line  tgLn = na
-var label tgLb = na
-var float tgY  = na
-var int   tgD  = 0
-if tgOn and swUp != swDn
+// signaux (test) : Sweep ✓ → position. Entrée à la clôture de la bougie du sweep,
+// SL derrière la mèche du sweep (+ marge), TP = Cible (POC de la jambe, sinon liquidité opposée la plus proche).
+// Une seule position à la fois ; SL et TP touchés sur la même bougie = SL (prudent).
+var int   tsPos = 0
+var float tsEn  = na
+var float tsSl  = na
+var float tsTp  = na
+var float tsRR  = na
+var int   tsEb  = 0
+var int   tsTm  = 0
+var line  tgLn  = na
+var line  tsSlLn = na
+var label tgLb  = na
+var int   tsN   = 0
+var int   tsW   = 0
+var float tsSumR  = 0.0
+var float tsSumRR = 0.0
+var array<string> tsRecT = array.new<string>()
+var array<float>  tsRecR = array.new<float>()
+var array<int>    tsRecD = array.new<int>()
+var array<line>   tsLines = array.new<line>()
+var array<label>  tsLbls  = array.new<label>()
+bool tsOpenL = false
+bool tsOpenS = false
+
+// 1. position en cours : sortie au SL ou à la Cible
+if tgOn and tsPos != 0 and barstate.isconfirmed and bar_index > tsEb
+    bool hs = tsPos == 1 ? low <= tsSl : high >= tsSl
+    bool ht = tsPos == 1 ? high >= tsTp : low <= tsTp
+    if hs or ht
+        float r = hs ? -1.0 : tsRR
+        tsN += 1
+        tsW += hs ? 0 : 1
+        tsSumR += r
+        line.set_x2(tgLn, bar_index)
+        line.set_x2(tsSlLn, bar_index)
+        label.set_x(tgLb, bar_index)
+        label.set_text(tgLb, hs ? "✗ -1R" : "✓ +" + str.tostring(tsRR, "0.0") + "R")
+        array.push(tsRecT, str.format_time(tsTm, "dd/MM HH:mm"))
+        array.push(tsRecR, r)
+        array.push(tsRecD, tsPos)
+        if array.size(tsRecT) > 15
+            array.shift(tsRecT)
+            array.shift(tsRecR)
+            array.shift(tsRecD)
+        tsPos := 0
+    else
+        line.set_x2(tgLn, bar_index + 5)
+        line.set_x2(tsSlLn, bar_index + 5)
+        label.set_x(tgLb, bar_index + 5)
+
+// 2. nouvelle position sur un Sweep ✓ (à plat seulement)
+if tgOn and tsPos == 0 and barstate.isconfirmed and swUp != swDn
     int d = swUp ? 1 : -1
     [plo, prs, prv] = f_prof(na(legX) ? 100 : bar_index - legX + 1, lgRows)
     float poc = f_poc(plo, prs, prv)
@@ -256,22 +309,78 @@ if tgOn and swUp != swDn
         for y in lv
             if (y - close) * d > 0 and (na(t) or math.abs(y - close) < math.abs(t - close))
                 t := y
-    if not na(t)
-        line.delete(tgLn)
-        label.delete(tgLb)
-        tgLn := line.new(bar_index, t, bar_index + 20, t, color = tgC, style = line.style_dashed)
-        tgLb := label.new(bar_index + 20, t, "Cible", style = label.style_label_left, color = color.new(tgC, 100), textcolor = tgC, size = size.tiny)
-        tgY := t
-        tgD := d
-else if tgD != 0 and not na(tgLn)
-    if tgD == 1 ? high >= tgY : low <= tgY
-        line.set_x2(tgLn, bar_index)
-        label.set_x(tgLb, bar_index)
-        label.set_text(tgLb, "Cible ✓")
-        tgD := 0
-    else
-        line.set_x2(tgLn, bar_index + 20)
-        label.set_x(tgLb, bar_index + 20)
+    float s    = d == 1 ? low - tsBuf * nz(atr) : high + tsBuf * nz(atr)
+    float risk = math.abs(close - s)
+    float rr   = not na(t) and risk > 0 ? math.abs(t - close) / risk : na
+    if not na(rr) and rr >= tsMinR
+        tsPos := d
+        tsEn  := close
+        tsSl  := s
+        tsTp  := t
+        tsRR  := rr
+        tsEb  := bar_index
+        tsTm  := time
+        tsSumRR += rr
+        tsOpenL := d == 1
+        tsOpenS := d == -1
+        color c = d == 1 ? tsBullC : tsBearC
+        tgLn   := line.new(bar_index, t, bar_index + 5, t, color = tgC, style = line.style_dashed)
+        tsSlLn := line.new(bar_index, s, bar_index + 5, s, color = color.new(tsBearC, 20), style = line.style_dotted)
+        tgLb   := label.new(bar_index + 5, t, "Cible", style = label.style_label_left, color = color.new(tgC, 100), textcolor = tgC, size = size.tiny)
+        label  sg = label.new(bar_index, d == 1 ? low : high, (d == 1 ? "BUY " : "SELL ") + str.tostring(rr, "0.0") + "R", style = d == 1 ? label.style_label_up : label.style_label_down, color = c, textcolor = #0B0E14, size = size.tiny, tooltip = "Entrée " + str.tostring(close, format.mintick) + "\nSL " + str.tostring(s, format.mintick) + "\nTP (Cible) " + str.tostring(t, format.mintick))
+        array.push(tsLines, tgLn)
+        array.push(tsLines, tsSlLn)
+        array.push(tsLbls, tgLb)
+        array.push(tsLbls, sg)
+        while array.size(tsLines) > 80
+            line.delete(array.shift(tsLines))
+        while array.size(tsLbls) > 80
+            label.delete(array.shift(tsLbls))
+
+// 3. petit tableau : résultats sur l'historique chargé + derniers trades
+var table tsTab = table.new(position.top_right, 2, 24, border_width = 1)
+if barstate.islast
+    table.clear(tsTab, 0, 0, 1, 23)
+    if tgOn and tsTable
+        color bg = color.new(chart.bg_color, 10)
+        color hb = color.new(chart.bg_color, 0)
+        color fg = chart.fg_color
+        float wr    = tsN > 0 ? 100.0 * tsW / tsN : na
+        float rrAvg = tsN + (tsPos != 0 ? 1 : 0) > 0 ? tsSumRR / (tsN + (tsPos != 0 ? 1 : 0)) : na
+        float exp   = tsN > 0 ? tsSumR / tsN : na
+        float need  = na(rrAvg) ? na : 100.0 / (1 + rrAvg)
+        table.cell(tsTab, 0, 0, "Sweep ✓ · test", text_color = fg, bgcolor = hb, text_size = size.small, text_formatting = text.format_bold)
+        table.cell(tsTab, 1, 0, tsPos == 1 ? "BUY en cours" : tsPos == -1 ? "SELL en cours" : "à plat", text_color = tsPos == 1 ? tsBullC : tsPos == -1 ? tsBearC : color.new(fg, 40), bgcolor = hb, text_size = size.small)
+        int r = 1
+        table.cell(tsTab, 0, r, "Trades", text_color = color.new(fg, 30), bgcolor = bg, text_size = size.small)
+        table.cell(tsTab, 1, r, str.tostring(tsN) + "  (" + str.tostring(tsW) + " ✓ / " + str.tostring(tsN - tsW) + " ✗)", text_color = fg, bgcolor = bg, text_size = size.small)
+        r += 1
+        table.cell(tsTab, 0, r, "Winrate", text_color = color.new(fg, 30), bgcolor = bg, text_size = size.small)
+        table.cell(tsTab, 1, r, na(wr) ? "—" : str.tostring(wr, "0.0") + " %", text_color = na(wr) or na(need) ? fg : wr >= need ? tsBullC : tsBearC, bgcolor = bg, text_size = size.small)
+        r += 1
+        table.cell(tsTab, 0, r, "RR moyen", text_color = color.new(fg, 30), bgcolor = bg, text_size = size.small)
+        table.cell(tsTab, 1, r, na(rrAvg) ? "—" : str.tostring(rrAvg, "0.00"), text_color = fg, bgcolor = bg, text_size = size.small)
+        r += 1
+        table.cell(tsTab, 0, r, "Winrate mini (rentable)", text_color = color.new(fg, 30), bgcolor = bg, text_size = size.small)
+        table.cell(tsTab, 1, r, na(need) ? "—" : str.tostring(need, "0.0") + " %", text_color = fg, bgcolor = bg, text_size = size.small)
+        r += 1
+        table.cell(tsTab, 0, r, "Total", text_color = color.new(fg, 30), bgcolor = bg, text_size = size.small)
+        table.cell(tsTab, 1, r, (tsSumR >= 0 ? "+" : "") + str.tostring(tsSumR, "0.0") + " R", text_color = tsSumR >= 0 ? tsBullC : tsBearC, bgcolor = bg, text_size = size.small)
+        r += 1
+        table.cell(tsTab, 0, r, "Par trade", text_color = color.new(fg, 30), bgcolor = bg, text_size = size.small)
+        table.cell(tsTab, 1, r, na(exp) ? "—" : (exp >= 0 ? "+" : "") + str.tostring(exp, "0.00") + " R", text_color = na(exp) ? fg : exp >= 0 ? tsBullC : tsBearC, bgcolor = bg, text_size = size.small)
+        r += 1
+        int nr = array.size(tsRecT)
+        if tsRows > 0 and nr > 0
+            table.cell(tsTab, 0, r, "Derniers trades", text_color = fg, bgcolor = hb, text_size = size.small, text_formatting = text.format_bold)
+            table.cell(tsTab, 1, r, "", bgcolor = hb)
+            r += 1
+            for k = 0 to math.min(nr, tsRows) - 1
+                int   i  = nr - 1 - k
+                float rv = array.get(tsRecR, i)
+                table.cell(tsTab, 0, r, array.get(tsRecT, i) + (array.get(tsRecD, i) == 1 ? "  BUY" : "  SELL"), text_color = color.new(fg, 30), bgcolor = bg, text_size = size.small)
+                table.cell(tsTab, 1, r, (rv >= 0 ? "✓ +" : "✗ ") + str.tostring(rv, "0.0") + " R", text_color = rv >= 0 ? tsBullC : tsBearC, bgcolor = bg, text_size = size.small)
+                r += 1
 
 // dessin (dernière bougie) : BSL / SSL avec leur force, profil de jambe
 var array<line>  lqLines = array.new<line>()
@@ -434,4 +543,6 @@ if barstate.islast
 // ALERTES
 // ============================================================================
 alertcondition(swUp, "Sweep SSL ✓", "CX Struct : SSL pris avec retour et volume (Sweep ✓) sur {{ticker}} ({{interval}})")
+alertcondition(tsOpenL, "BUY (Sweep SSL)", "CX Struct : BUY après Sweep SSL ✓ sur {{ticker}} ({{interval}})")
+alertcondition(tsOpenS, "SELL (Sweep BSL)", "CX Struct : SELL après Sweep BSL ✓ sur {{ticker}} ({{interval}})")
 alertcondition(swDn, "Sweep BSL ✓", "CX Struct : BSL pris avec retour et volume (Sweep ✓) sur {{ticker}} ({{interval}})")
