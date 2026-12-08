@@ -1,8 +1,8 @@
 ﻿// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
 // CX Structure · niveaux clés + liquidité BSL / SSL + volume profile
 //   • Niveaux clés : PDH / PDL, PWH / PWL, PMH / PML, ouverture du jour, de la semaine et de l'année.
-//   • Liquidité au repos : sommets de swing non pris = BSL, creux non pris = SSL ; un niveau disparaît dès qu'une
-//     mèche le dépasse. Seuls les N plus récents de chaque côté sont tracés.
+//   • Liquidité au repos BSL / SSL notée par le volume (● / ●● / ●●●), Sweep ✓ confirmé par le volume,
+//     cible après sweep, profil de volume de la jambe en cours (dernier pivot → maintenant).
 //   • Volume profile : jour, semaine ou N dernières bougies ; POC, zone de valeur (VAH / VAL).
 
 //@version=6
@@ -100,15 +100,72 @@ if barstate.islast
                 i := j
 
 // ============================================================================
-// LIQUIDITÉ AU REPOS (BSL / SSL)
+// LIQUIDITÉ AU REPOS (BSL / SSL) + VOLUME
+//   • BSL / SSL : sommets / creux de swing non pris ; un niveau disparaît dès qu'une mèche le dépasse.
+//   • Force (● / ●● / ●●●) : volume échangé dans la bande de 0,5 ATR sous le BSL (au-dessus du SSL),
+//     comparé aux autres niveaux affichés → les niveaux « épais » sont ceux à surveiller.
+//   • Sweep ✓ : niveau pris par une mèche, clôture revenue de l'autre côté, volume ≥ × moyenne 20.
+//   • Cible : après un Sweep ✓, le POC de la jambe s'il est du bon côté, sinon la liquidité opposée la plus proche.
+//   • Profil de jambe : volume du dernier pivot à maintenant, avec son POC.
 // ============================================================================
 string G_L = "Liquidity (BSL / SSL)"
-bool  lqOn  = input.bool(true, "Show BSL / SSL", group = G_L)
-int   lqLen = input.int(21, "Swing length", minval = 3, maxval = 100, group = G_L)
-int   lqMax = input.int(6, "Max levels per side", minval = 1, maxval = 25, group = G_L)
-int   lqExt = input.int(10, "Right extension (bars)", minval = 0, maxval = 100, group = G_L)
-bool  lqLbl = input.bool(true, "BSL / SSL labels", group = G_L)
-color lqC   = input.color(#90A4AE, "Color", group = G_L)
+bool  lqOn    = input.bool(true, "Show BSL / SSL", group = G_L)
+int   lqLen   = input.int(21, "Swing length", minval = 3, maxval = 100, group = G_L)
+int   lqMax   = input.int(6, "Max levels per side", minval = 1, maxval = 25, group = G_L)
+int   lqExt   = input.int(10, "Right extension (bars)", minval = 0, maxval = 100, group = G_L)
+bool  lqLbl   = input.bool(true, "BSL / SSL labels", group = G_L)
+color lqC     = input.color(#90A4AE, "Color", group = G_L)
+bool  lqScore = input.bool(true, "Volume strength (● / ●● / ●●●)", group = G_L)
+int   lqVolN  = input.int(500, "Strength : volume lookback (bars)", minval = 100, maxval = 1500, group = G_L)
+
+string G_SW = "Sweep + target"
+bool  swOn   = input.bool(true, "Sweep ✓ (volume-confirmed)", group = G_SW)
+float swVolM = input.float(1.2, "Sweep : volume ≥ × average 20", minval = 0.5, step = 0.1, group = G_SW, tooltip = "Sans volume (certains CFD), la condition de volume est ignorée.")
+color swUpC  = input.color(#089981, "Sweep SSL (bullish)", group = G_SW)
+color swDnC  = input.color(#F23645, "Sweep BSL (bearish)", group = G_SW)
+bool  tgOn   = input.bool(true, "Target after sweep", group = G_SW)
+color tgC    = input.color(#FFCA28, "Target color", group = G_SW)
+
+string G_LG = "Leg profile (last pivot → now)"
+bool  lgOn   = input.bool(true, "Show leg profile", group = G_LG)
+int   lgRows = input.int(30, "Rows", minval = 10, maxval = 80, group = G_LG)
+int   lgW    = input.int(20, "Max width (bars)", minval = 5, maxval = 100, group = G_LG)
+color lgC    = input.color(#9C27B0, "Color", group = G_LG)
+int   lgTr   = input.int(75, "Transparency", minval = 0, maxval = 100, group = G_LG)
+
+// profil de volume des n dernières bougies : [bas, hauteur d'une ligne, volume par ligne]
+f_prof(int n, int rows) =>
+    int   m  = math.max(1, math.min(n, 1500, bar_index + 1))
+    float hi = high
+    float lo = low
+    for i = 0 to m - 1
+        hi := math.max(hi, high[i])
+        lo := math.min(lo, low[i])
+    float rs = (hi - lo) / rows
+    array<float> rv = array.new<float>(rows, 0.0)
+    if rs > 0
+        for i = 0 to m - 1
+            int a = math.max(0, math.min(rows - 1, int(math.floor((low[i] - lo) / rs))))
+            int b = math.max(0, math.min(rows - 1, int(math.floor((high[i] - lo) / rs))))
+            float share = nz(volume[i]) / (b - a + 1)
+            for r = a to b
+                array.set(rv, r, array.get(rv, r) + share)
+    [lo, rs, rv]
+
+f_poc(float lo, float rs, array<float> rv) =>
+    rs > 0 and array.max(rv) > 0 ? lo + (array.indexof(rv, array.max(rv)) + 0.5) * rs : na
+
+// volume du profil entre y1 et y2
+f_band(float lo, float rs, array<float> rv, float y1, float y2) =>
+    float s = 0.0
+    if rs > 0
+        int rows = array.size(rv)
+        int a = int(math.floor((math.min(y1, y2) - lo) / rs))
+        int b = int(math.floor((math.max(y1, y2) - lo) / rs))
+        if b >= 0 and a <= rows - 1
+            for r = math.max(a, 0) to math.min(b, rows - 1)
+                s += array.get(rv, r)
+    s
 
 var array<float> lqHL = array.new<float>()
 var array<int>   lqHB = array.new<int>()
@@ -116,26 +173,40 @@ var array<int>   lqHT = array.new<int>()      // heure du sommet (dessin en temp
 var array<float> lqLL = array.new<float>()
 var array<int>   lqLB = array.new<int>()
 var array<int>   lqLT = array.new<int>()
+var int legX = na                             // dernier pivot = début de la jambe en cours
 float lqPH = ta.pivothigh(high, lqLen, lqLen)
 float lqPL = ta.pivotlow(low, lqLen, lqLen)
 if not na(lqPH)
     array.push(lqHL, lqPH)
     array.push(lqHB, bar_index - lqLen)
     array.push(lqHT, time[lqLen])
+    legX := bar_index - lqLen
 if not na(lqPL)
     array.push(lqLL, lqPL)
     array.push(lqLB, bar_index - lqLen)
     array.push(lqLT, time[lqLen])
-// un niveau pris (mèche au-delà) disparaît, quel que soit son âge
+    legX := bar_index - lqLen
+
+// niveaux pris (mèche au-delà) : retirés ; Sweep ✓ si clôture revenue + volume
+float vAvg  = ta.sma(volume, 20)
+bool  volOk = nz(volume) == 0 or na(vAvg) or volume >= vAvg * swVolM
+bool  swUp  = false
+bool  swDn  = false
 if array.size(lqHL) > 0
     for k = array.size(lqHL) - 1 to 0
-        if high > array.get(lqHL, k) and bar_index - lqLen > array.get(lqHB, k)
+        float y = array.get(lqHL, k)
+        if high > y and bar_index - lqLen > array.get(lqHB, k)
+            if close < y and volOk
+                swDn := true
             array.remove(lqHL, k)
             array.remove(lqHB, k)
             array.remove(lqHT, k)
 if array.size(lqLL) > 0
     for k = array.size(lqLL) - 1 to 0
-        if low < array.get(lqLL, k) and bar_index - lqLen > array.get(lqLB, k)
+        float y = array.get(lqLL, k)
+        if low < y and bar_index - lqLen > array.get(lqLB, k)
+            if close > y and volOk
+                swUp := true
             array.remove(lqLL, k)
             array.remove(lqLB, k)
             array.remove(lqLT, k)
@@ -148,28 +219,110 @@ while array.size(lqLL) > 40
     array.shift(lqLB)
     array.shift(lqLT)
 
+var array<label> swLbls = array.new<label>()
+if swOn and swUp
+    array.push(swLbls, label.new(bar_index, low, "Sweep ✓", style = label.style_label_up, color = color.new(swUpC, 100), textcolor = swUpC, size = size.tiny))
+if swOn and swDn
+    array.push(swLbls, label.new(bar_index, high, "Sweep ✓", style = label.style_label_down, color = color.new(swDnC, 100), textcolor = swDnC, size = size.tiny))
+while array.size(swLbls) > 20
+    label.delete(array.shift(swLbls))
+
+// cible après un Sweep ✓ : POC de la jambe, sinon liquidité opposée la plus proche
+var line  tgLn = na
+var label tgLb = na
+var float tgY  = na
+var int   tgD  = 0
+if tgOn and swUp != swDn
+    int d = swUp ? 1 : -1
+    [plo, prs, prv] = f_prof(na(legX) ? 100 : bar_index - legX + 1, lgRows)
+    float poc = f_poc(plo, prs, prv)
+    float t = na
+    if not na(poc) and (poc - close) * d > 0
+        t := poc
+    else
+        array<float> lv = d == 1 ? lqHL : lqLL
+        for y in lv
+            if (y - close) * d > 0 and (na(t) or math.abs(y - close) < math.abs(t - close))
+                t := y
+    if not na(t)
+        line.delete(tgLn)
+        label.delete(tgLb)
+        tgLn := line.new(bar_index, t, bar_index + 20, t, color = tgC, style = line.style_dashed)
+        tgLb := label.new(bar_index + 20, t, "Cible", style = label.style_label_left, color = color.new(tgC, 100), textcolor = tgC, size = size.tiny)
+        tgY := t
+        tgD := d
+else if tgD != 0 and not na(tgLn)
+    if tgD == 1 ? high >= tgY : low <= tgY
+        line.set_x2(tgLn, bar_index)
+        label.set_x(tgLb, bar_index)
+        label.set_text(tgLb, "Cible ✓")
+        tgD := 0
+    else
+        line.set_x2(tgLn, bar_index + 20)
+        label.set_x(tgLb, bar_index + 20)
+
+// dessin (dernière bougie) : BSL / SSL avec leur force, profil de jambe
 var array<line>  lqLines = array.new<line>()
 var array<label> lqLbls  = array.new<label>()
-f_lq(array<float> lv, array<int> lt, string nm) =>
-    int n = array.size(lv)
-    if n > 0
-        for k = 0 to math.min(n, lqMax) - 1
-            float y  = array.get(lv, n - 1 - k)
-            int   x0 = array.get(lt, n - 1 - k)
-            int   xe = time + lqExt * timeframe.in_seconds() * 1000
-            array.push(lqLines, line.new(x0, y, xe, y, xloc = xloc.bar_time, color = color.new(lqC, 40), style = line.style_dotted))
-            if lqLbl
-                array.push(lqLbls, label.new(xe, y, nm, xloc = xloc.bar_time, style = label.style_label_left, color = color.new(lqC, 100), textcolor = lqC, size = size.tiny))
+var array<box>   lgBoxes = array.new<box>()
 if barstate.islast
     for l in lqLines
         line.delete(l)
     for b in lqLbls
         label.delete(b)
+    for b in lgBoxes
+        box.delete(b)
     array.clear(lqLines)
     array.clear(lqLbls)
+    array.clear(lgBoxes)
     if lqOn
-        f_lq(lqHL, lqHT, "BSL")
-        f_lq(lqLL, lqLT, "SSL")
+        // niveaux affichés (les plus récents de chaque côté)
+        array<float>  ys = array.new<float>()
+        array<int>    ts = array.new<int>()
+        array<string> ns = array.new<string>()
+        int nh = array.size(lqHL)
+        if nh > 0
+            for k = 0 to math.min(nh, lqMax) - 1
+                array.push(ys, array.get(lqHL, nh - 1 - k))
+                array.push(ts, array.get(lqHT, nh - 1 - k))
+                array.push(ns, "BSL")
+        int nl = array.size(lqLL)
+        if nl > 0
+            for k = 0 to math.min(nl, lqMax) - 1
+                array.push(ys, array.get(lqLL, nl - 1 - k))
+                array.push(ts, array.get(lqLT, nl - 1 - k))
+                array.push(ns, "SSL")
+        int cnt = array.size(ys)
+        array<float> sc = array.new<float>(cnt, 0.0)
+        if lqScore and cnt > 0
+            [vlo, vrs, vrv] = f_prof(lqVolN, 60)
+            for k = 0 to cnt - 1
+                float y = array.get(ys, k)
+                float band = 0.5 * nz(atr)
+                array.set(sc, k, array.get(ns, k) == "BSL" ? f_band(vlo, vrs, vrv, y - band, y) : f_band(vlo, vrs, vrv, y, y + band))
+        float scMax = cnt > 0 ? array.max(sc) : 0.0
+        int xe = time + lqExt * timeframe.in_seconds() * 1000
+        if cnt > 0
+            for k = 0 to cnt - 1
+                float y  = array.get(ys, k)
+                float q  = scMax > 0 ? array.get(sc, k) / scMax : 0.0
+                string dots = not lqScore ? "" : q >= 0.66 ? " ●●●" : q >= 0.33 ? " ●●" : " ●"
+                array.push(lqLines, line.new(array.get(ts, k), y, xe, y, xloc = xloc.bar_time, color = color.new(lqC, q >= 0.66 ? 0 : 40), style = line.style_dotted, width = lqScore and q >= 0.66 ? 2 : 1))
+                if lqLbl
+                    array.push(lqLbls, label.new(xe, y, array.get(ns, k) + dots, xloc = xloc.bar_time, style = label.style_label_left, color = color.new(lqC, 100), textcolor = lqC, size = size.tiny))
+    if lgOn and not na(legX)
+        int n = bar_index - legX + 1
+        [glo, grs, grv] = f_prof(n, lgRows)
+        float gmax = array.max(grv)
+        if grs > 0 and gmax > 0
+            int x0 = math.max(legX, bar_index - 1499)
+            for r = 0 to lgRows - 1
+                int w = int(math.round(array.get(grv, r) / gmax * lgW))
+                if w > 0
+                    array.push(lgBoxes, box.new(x0, glo + (r + 1) * grs, x0 + w, glo + r * grs, border_color = color.new(lgC, 100), bgcolor = color.new(lgC, lgTr)))
+            float gpoc = f_poc(glo, grs, grv)
+            array.push(lqLines, line.new(x0, gpoc, bar_index + 5, gpoc, color = lgC, width = 1))
+            array.push(lqLbls, label.new(bar_index + 5, gpoc, "POC jambe", style = label.style_label_left, color = color.new(lgC, 100), textcolor = lgC, size = size.tiny))
 
 // ============================================================================
 // VOLUME PROFILE
@@ -264,3 +417,9 @@ if barstate.islast
                 f_vpLine(xS, xe, lo + (poc + 0.5) * rs, "POC", vpPocC)
                 f_vpLine(xS, xe, lo + (up + 1) * rs, "VAH", vpVaC)
                 f_vpLine(xS, xe, lo + dn * rs, "VAL", vpVaC)
+
+// ============================================================================
+// ALERTES
+// ============================================================================
+alertcondition(swUp, "Sweep SSL ✓", "CX Struct : SSL pris avec retour et volume (Sweep ✓) sur {{ticker}} ({{interval}})")
+alertcondition(swDn, "Sweep BSL ✓", "CX Struct : BSL pris avec retour et volume (Sweep ✓) sur {{ticker}} ({{interval}})")
