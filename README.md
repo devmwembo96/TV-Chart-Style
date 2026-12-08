@@ -22,6 +22,7 @@ Indicateurs TradingView réécrits en MQL5, avec le même calcul et le même ren
 | `Indicators/CX_Signal.mq5` | MT5 : CX Signal 1.10 — BUY / SELL avec SL et TP (Strong de CX Press après prise de la carte de CX Système, croix ratée) + Range Breaker |
 | `Indicators/CX_Groupe1.mq5` | MT5 (modèle CX) : groupe 1 — Key Liquidity (niveaux, sweeps, FVG / IFVG, CISD / MSS), sessions + profil Volume / TPO, ADR / AWR / AMR, SMT + PSP / PCP, signaux BUY / SELL / SL / TP |
 | `Indicators/CX_Groupe2.mq5` | MT5 (modèle CX) : groupe 2 — biais D / W, CRT multi-UT + SSMT + CISD, bougies HTF, True Opens + première FVG, cycles QT, AMD Phases, signaux BUY / SELL / SL / TP |
+| `Indicators/CX_Structure.mq5` | MT5 (modèle CX) : CX Structure — niveaux clés, BSL / SSL (UT au choix) notés par le volume, Sweep, profil de jambe, volume profile à droite (POC / VAH / VAL), Fibonacci auto + OTE avec confluence |
 | `Pine/CX_Liquidity.pine` | TradingView (Pine v6) : séances et liquidité ISLB, sweeps, premium / discount, biais, POI |
 | `Pine/CX_Setups.pine` | TradingView (Pine v6) : FVG HTF, 4 setups avec tableaux, entrée / SL / TP |
 | `Pine/CX_SweepsSwings.pine` | TradingView (Pine v5) : Liquidity Sweeps + Liquidity Swings (LuxAlgo) + BOS & CHoCH réunis |
