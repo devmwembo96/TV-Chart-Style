@@ -172,8 +172,9 @@ string vpPer   = input.string("Day", "Period", options = ["Day", "Week", "Last N
 int    vpN     = input.int(300, "Last N bars", minval = 20, maxval = 1500, group = G_V)
 int    vpRows  = input.int(40, "Rows", minval = 10, maxval = 100, group = G_V)
 float  vpVa    = input.float(70.0, "Value area (%)", minval = 10.0, maxval = 100.0, group = G_V)
-string vpPlace = input.string("Period start", "Placement", options = ["Period start", "Right of price"], group = G_V)
+string vpPlace = input.string("Right of price", "Placement", options = ["Period start", "Right of price"], group = G_V)
 int    vpW     = input.int(40, "Max width (bars)", minval = 5, maxval = 200, group = G_V)
+int    vpOff   = input.int(45, "Distance from price (bars, à droite)", minval = 0, maxval = 300, group = G_V, tooltip = "Laisse la place aux étiquettes des niveaux clés et BSL / SSL.")
 color  vpC     = input.color(#787B86, "Profile", group = G_V)
 color  vpVaC   = input.color(#2962FF, "Value area", group = G_V)
 color  vpPocC  = input.color(#FF9800, "POC", group = G_V)
@@ -238,7 +239,7 @@ if barstate.islast
                 else
                     dn -= 1
                     acc += vd
-            int x0 = vpPlace == "Period start" ? bar_index - (n - 1) : bar_index + 25
+            int x0 = vpPlace == "Period start" ? bar_index - (n - 1) : bar_index + vpOff
             for r = 0 to vpRows - 1
                 int w = int(math.round(array.get(rv, r) / maxV * vpW))
                 if w > 0
