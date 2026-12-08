@@ -110,13 +110,14 @@ if barstate.islast
 // ============================================================================
 string G_L = "Liquidity (BSL / SSL)"
 bool  lqOn    = input.bool(true, "Show BSL / SSL", group = G_L)
+string lqTf   = input.timeframe("60", "Liquidity timeframe (vide = graphique)", group = G_L, tooltip = "BSL / SSL calculés sur cette UT même si tu regardes une UT plus petite (ex. H1 sur un graphique M5). Les Sweep ✓ restent détectés sur les bougies du graphique. Ignoré si l'UT choisie n'est pas plus grande que celle du graphique.")
 int   lqLen   = input.int(21, "Swing length", minval = 3, maxval = 100, group = G_L)
 int   lqMax   = input.int(6, "Max levels per side", minval = 1, maxval = 25, group = G_L)
 int   lqExt   = input.int(10, "Right extension (bars)", minval = 0, maxval = 100, group = G_L)
 bool  lqLbl   = input.bool(true, "BSL / SSL labels", group = G_L)
 color lqC     = input.color(#90A4AE, "Color", group = G_L)
 bool  lqScore = input.bool(true, "Volume strength (● / ●● / ●●●)", group = G_L)
-int   lqVolN  = input.int(500, "Strength : volume lookback (bars)", minval = 100, maxval = 1500, group = G_L)
+int   lqVolN  = input.int(1500, "Strength : volume lookback (bars)", minval = 100, maxval = 1500, group = G_L)
 
 string G_SW = "Sweep + target"
 bool  swOn   = input.bool(true, "Sweep ✓ (volume-confirmed)", group = G_SW)
@@ -174,18 +175,29 @@ var array<float> lqLL = array.new<float>()
 var array<int>   lqLB = array.new<int>()
 var array<int>   lqLT = array.new<int>()
 var int legX = na                             // dernier pivot = début de la jambe en cours
-float lqPH = ta.pivothigh(high, lqLen, lqLen)
-float lqPL = ta.pivotlow(low, lqLen, lqLen)
+// pivots du graphique (début de la jambe) et pivots de l'UT de liquidité (BSL / SSL)
+float cPH = ta.pivothigh(high, lqLen, lqLen)
+float cPL = ta.pivotlow(low, lqLen, lqLen)
+if not na(cPH) or not na(cPL)
+    legX := bar_index - lqLen
+bool   lqHtf   = lqTf != "" and timeframe.in_seconds(lqTf) > timeframe.in_seconds()
+string lqTfUse = lqHtf ? lqTf : timeframe.period
+// UT supérieure : pivot confirmé à la clôture de sa bougie, lu une seule fois à l'ouverture de la suivante (pas de repeinture)
+[hPH, hPL, hT] = request.security(syminfo.tickerid, lqTfUse, [ta.pivothigh(high, lqLen, lqLen)[1], ta.pivotlow(low, lqLen, lqLen)[1], time[lqLen + 1]], lookahead = barmerge.lookahead_on)
+bool  lqNew = timeframe.change(lqTfUse)
+float lqPH  = lqHtf ? (lqNew ? hPH : na) : cPH
+float lqPL  = lqHtf ? (lqNew ? hPL : na) : cPL
+int   lqPT  = lqHtf ? hT : time[lqLen]
+string lqTag = not lqHtf ? "" : lqTf == "60" ? " H1" : lqTf == "240" ? " H4" : lqTf == "D" or lqTf == "1D" ? " D1" : lqTf == "15" ? " M15" : lqTf == "30" ? " M30" : " " + lqTf
+// lqHB / lqLB = bougie du graphique où le niveau est connu (un niveau n'est pas « pris » sur cette même bougie)
 if not na(lqPH)
     array.push(lqHL, lqPH)
-    array.push(lqHB, bar_index - lqLen)
-    array.push(lqHT, time[lqLen])
-    legX := bar_index - lqLen
+    array.push(lqHB, bar_index)
+    array.push(lqHT, lqPT)
 if not na(lqPL)
     array.push(lqLL, lqPL)
-    array.push(lqLB, bar_index - lqLen)
-    array.push(lqLT, time[lqLen])
-    legX := bar_index - lqLen
+    array.push(lqLB, bar_index)
+    array.push(lqLT, lqPT)
 
 // niveaux pris (mèche au-delà) : retirés ; Sweep ✓ si clôture revenue + volume
 float vAvg  = ta.sma(volume, 20)
@@ -195,7 +207,7 @@ bool  swDn  = false
 if array.size(lqHL) > 0
     for k = array.size(lqHL) - 1 to 0
         float y = array.get(lqHL, k)
-        if high > y and bar_index - lqLen > array.get(lqHB, k)
+        if high > y and bar_index > array.get(lqHB, k)
             if close < y and volOk
                 swDn := true
             array.remove(lqHL, k)
@@ -204,7 +216,7 @@ if array.size(lqHL) > 0
 if array.size(lqLL) > 0
     for k = array.size(lqLL) - 1 to 0
         float y = array.get(lqLL, k)
-        if low < y and bar_index - lqLen > array.get(lqLB, k)
+        if low < y and bar_index > array.get(lqLB, k)
             if close > y and volOk
                 swUp := true
             array.remove(lqLL, k)
@@ -309,7 +321,7 @@ if barstate.islast
                 string dots = not lqScore ? "" : q >= 0.66 ? " ●●●" : q >= 0.33 ? " ●●" : " ●"
                 array.push(lqLines, line.new(array.get(ts, k), y, xe, y, xloc = xloc.bar_time, color = color.new(lqC, q >= 0.66 ? 0 : 40), style = line.style_dotted, width = lqScore and q >= 0.66 ? 2 : 1))
                 if lqLbl
-                    array.push(lqLbls, label.new(xe, y, array.get(ns, k) + dots, xloc = xloc.bar_time, style = label.style_label_left, color = color.new(lqC, 100), textcolor = lqC, size = size.tiny))
+                    array.push(lqLbls, label.new(xe, y, array.get(ns, k) + lqTag + dots, xloc = xloc.bar_time, style = label.style_label_left, color = color.new(lqC, 100), textcolor = lqC, size = size.tiny))
     if lgOn and not na(legX)
         int n = bar_index - legX + 1
         [glo, grs, grv] = f_prof(n, lgRows)
