@@ -86,7 +86,7 @@ input int    VpRows     = 40;                // Rows
 input double VpVa       = 70.0;              // Value area (%)
 input ENUM_VPPL VpPlace = VpRight;           // Placement
 input int    VpW        = 40;                // Max width (bars, mode Period start)
-input int    VpWpx      = 140;               // Profile width (pixels, collé au bord droit)
+input int    VpShare    = 55;                // Profile width (% de l'espace de décalage à droite)
 input color  VpC        = C'120,123,134';    // Profile
 input color  VpVaC      = C'41,98,255';      // Value area
 input color  VpPocC     = C'255,152,0';      // POC
@@ -103,7 +103,7 @@ input color  FbCfC      = C'255,202,40';     // OTE with confluence
 input bool   FbCf       = true;              // Confluence (key levels, BSL / SSL, POC)
 
 input group "Affichage"
-input bool   LblBg      = true;              // Fond sous les étiquettes (lisibilité)
+input bool   LblBg      = false;             // Fond sous les étiquettes
 
 input group "Alertes et calcul"
 input bool   InpSrvUsDst = true;             // Le courtier suit l'heure d'été US (GMT+2 / GMT+3)
@@ -1097,9 +1097,13 @@ void ModRender()
       gCalcTick = GetTickCount();
      }
    //--- profil collé au bord droit ; tout le reste s'arrête à sa gauche
-   int vpW = ArraySize(gVR) > 0 ? Px(VpWpx) : 0;
-   int xR  = gW - Px(2);
-   int edge = gW - Px(4) - (vpW > 0 ? vpW + Px(6) : 0);
+   //--- espace de décalage = de la dernière bougie au bord droit ; le profil en occupe la partie droite
+   int xR    = gW - Px(2);
+   int xLast = (int)MathRound(XofBar(gN - 1));
+   int space = MathMax(0, xR - xLast - Px(6));
+   int vpW   = ArraySize(gVR) > 0 ? (int)MathRound(space * MathMax(5, MathMin(100, VpShare)) / 100.0) : 0;
+   int vpL   = xR - vpW;                                  // bord gauche du profil
+   int edge  = gW - Px(4);                                // les étiquettes ne dépassent jamais le bord
    for(int i = 0; i < ArraySize(gVR); i++)
      {
       int y1 = (int)MathRound(YofPrice(gVR[i].top)), y2 = (int)MathRound(YofPrice(gVR[i].bot));
@@ -1112,7 +1116,7 @@ void ModRender()
       double y1 = MathRound(YofPrice(dLn[i].y1)), y2 = MathRound(YofPrice(dLn[i].y2));
       if((y1 < -50 && y2 < -50) || (y1 > gHh + 50 && y2 > gHh + 50)) continue;
       double xa = MathRound(XofBar(dLn[i].x1));
-      double xb = dLn[i].x2 >= XEDGE ? edge : MathRound(XofBar(dLn[i].x2));
+      double xb = dLn[i].x2 >= XEDGE ? (vpW > 0 ? vpL - Px(2) : edge) : MathRound(XofBar(dLn[i].x2));
       DrawLine(xa, y1, xb, y2, dLn[i].st, MathMax(1, (int)MathFloor(dLn[i].w * gDpi)), dLn[i].c);
      }
    //--- étiquettes : jamais coupées par le bord droit, jamais empilées ; fond discret pour la lisibilité
@@ -1126,7 +1130,7 @@ void ModRender()
       int tw = 0, th = 0;
       gCv.TextSize(dLb[i].txt, tw, th);
       lw[i] = tw + 2 * Px(4); lh[i] = th + 2 * Px(1);
-      double ax = dLb[i].x >= XEDGE ? edge : XofBar(dLb[i].x);
+      double ax = dLb[i].x >= XEDGE ? (vpW > 0 ? vpL - lw[i] - Px(5) : edge) : XofBar(dLb[i].x);
       if(ax + Px(3) + lw[i] > edge) ax = edge - lw[i] - Px(3);
       lx[i] = ax + Px(3);                       // bord gauche de l'étiquette
       ly[i] = YofPrice(dLb[i].y);               // centre vertical
