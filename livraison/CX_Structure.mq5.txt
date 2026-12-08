@@ -1002,8 +1002,13 @@ void Recalc()
    gPocDay = NA;
    if(VpOn)
      {
-      int start = VpPer == VpDay && gPer < 86400 ? XOfTime(iTime(_Symbol, PERIOD_D1, 0))
-                : VpPer == VpWeek && gPer < 604800 ? XOfTime(iTime(_Symbol, PERIOD_W1, 0)) : L - VpN + 1;
+      // jour / semaine de trading (début 18:00 New York, comme sur TradingView pour les CFD / futures)
+      int start = L - VpN + 1;
+      if((VpPer == VpDay && gPer < 86400) || (VpPer == VpWeek && gPer < 604800))
+        {
+         start = L;
+         while(start > 0 && (VpPer == VpDay ? TDay(start - 1) == TDay(L) : TWeek(start - 1) == TWeek(L))) start--;
+        }
       start = MathMax(0, MathMax(start, L - 1499));
       double lo, rs; double rv[];
       Prof(start, L, VpRows, lo, rs, rv);
@@ -1110,19 +1115,49 @@ void ModRender()
       double xb = dLn[i].x2 >= XEDGE ? edge : MathRound(XofBar(dLn[i].x2));
       DrawLine(xa, y1, xb, y2, dLn[i].st, MathMax(1, (int)MathFloor(dLn[i].w * gDpi)), dLn[i].c);
      }
-   //--- étiquettes : jamais coupées par le bord droit ; fond discret pour la lisibilité
+   //--- étiquettes : jamais coupées par le bord droit, jamais empilées ; fond discret pour la lisibilité
    uint lb = gDark ? ColorToARGB(C'19,23,34', 190) : ColorToARGB(clrWhite, 200);
-   for(int i = 0; i < ArraySize(dLb); i++)
+   int n = ArraySize(dLb);
+   double lx[]; double ly[]; int lw[]; int lh[]; int ord[];
+   ArrayResize(lx, n); ArrayResize(ly, n); ArrayResize(lw, n); ArrayResize(lh, n); ArrayResize(ord, n);
+   for(int i = 0; i < n; i++)
+     {
+      SetFontSz(dLb[i].sz, LblBg);
+      int tw = 0, th = 0;
+      gCv.TextSize(dLb[i].txt, tw, th);
+      lw[i] = tw + 2 * Px(4); lh[i] = th + 2 * Px(1);
+      double ax = dLb[i].x >= XEDGE ? edge : XofBar(dLb[i].x);
+      if(ax + Px(3) + lw[i] > edge) ax = edge - lw[i] - Px(3);
+      lx[i] = ax + Px(3);                       // bord gauche de l'étiquette
+      ly[i] = YofPrice(dLb[i].y);               // centre vertical
+      ord[i] = i;
+     }
+   for(int i = 0; i < n; i++)
+      for(int j = i + 1; j < n; j++)
+         if(ly[ord[j]] < ly[ord[i]]) { int s = ord[i]; ord[i] = ord[j]; ord[j] = s; }
+   //--- de haut en bas : une étiquette qui en chevauche une déjà placée descend juste dessous
+   for(int a = 0; a < n; a++)
+     {
+      int i = ord[a];
+      for(int pass = 0; pass < 3; pass++)
+        {
+         bool moved = false;
+         for(int b = 0; b < a; b++)
+           {
+            int j = ord[b];
+            bool xo = lx[i] < lx[j] + lw[j] && lx[j] < lx[i] + lw[i];
+            bool yo = MathAbs(ly[i] - ly[j]) < (lh[i] + lh[j]) / 2.0 + 1;
+            if(xo && yo) { ly[i] = ly[j] + (lh[i] + lh[j]) / 2.0 + 1; moved = true; }
+           }
+         if(!moved) break;
+        }
+     }
+   for(int i = 0; i < n; i++)
      {
       OLbl o = dLb[i];
       if(LblBg) o.bg = lb;
-      SetFontSz(o.sz, LblBg);
-      int tw = 0, th = 0;
-      gCv.TextSize(o.txt, tw, th);
-      double ax = o.x >= XEDGE ? edge : XofBar(o.x);
-      double need = ax + Px(3) + tw + 2 * Px(4);
-      if(need > edge) ax = edge - (tw + 2 * Px(4)) - Px(3);
-      o.x = gT0 + (ax - gX0) / gSp;
+      o.x = gT0 + (lx[i] - Px(3) - gX0) / gSp;
+      o.y = gPMax - (ly[i] - gY0) / gKy;
       DrawLbl(o);
      }
   }
