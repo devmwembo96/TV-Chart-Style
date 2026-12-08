@@ -1,8 +1,9 @@
 // This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
-// CX Structure · niveaux clés + liquidité BSL / SSL + volume profile
+// CX Structure · niveaux clés + liquidité BSL / SSL + volume profile + Fibonacci
 //   • Niveaux clés : PDH / PDL, PWH / PWL, PMH / PML, ouverture du jour, de la semaine et de l'année.
 //   • Liquidité au repos BSL / SSL notée par le volume (● / ●● / ●●●), Sweep ✓ confirmé par le volume,
-//     cible après sweep, profil de volume de la jambe en cours (dernier pivot → maintenant).
+//     profil de volume de la jambe en cours (dernier pivot → maintenant).
+//   • Fibonacci automatique sur la dernière jambe, zone OTE 0,62 – 0,79, confluence avec niveaux clés / BSL / SSL / POC.
 //   • Volume profile : jour, semaine ou N dernières bougies ; POC, zone de valeur (VAH / VAL).
 
 //@version=6
@@ -105,7 +106,6 @@ if barstate.islast
 //   • Force (● / ●● / ●●●) : volume échangé dans la bande de 0,5 ATR sous le BSL (au-dessus du SSL),
 //     comparé aux autres niveaux affichés → les niveaux « épais » sont ceux à surveiller.
 //   • Sweep ✓ : niveau pris par une mèche, clôture revenue de l'autre côté, volume ≥ × moyenne 20.
-//   • Cible : après un Sweep ✓, le POC de la jambe s'il est du bon côté, sinon la liquidité opposée la plus proche.
 //   • Profil de jambe : volume du dernier pivot à maintenant, avec son POC.
 // ============================================================================
 string G_L = "Liquidity (BSL / SSL)"
@@ -119,19 +119,11 @@ color lqC     = input.color(#90A4AE, "Color", group = G_L)
 bool  lqScore = input.bool(true, "Volume strength (● / ●● / ●●●)", group = G_L)
 int   lqVolN  = input.int(1500, "Strength : volume lookback (bars)", minval = 100, maxval = 1500, group = G_L)
 
-string G_SW = "Sweep + target"
+string G_SW = "Sweep"
 bool  swOn   = input.bool(true, "Sweep ✓ (volume-confirmed)", group = G_SW)
 float swVolM = input.float(1.2, "Sweep : volume ≥ × average 20", minval = 0.5, step = 0.1, group = G_SW, tooltip = "Sans volume (certains CFD), la condition de volume est ignorée.")
 color swUpC  = input.color(#089981, "Sweep SSL (bullish)", group = G_SW)
 color swDnC  = input.color(#F23645, "Sweep BSL (bearish)", group = G_SW)
-bool  tgOn    = input.bool(true, "Signals : position after Sweep ✓ (SL / Cible)", group = G_SW)
-bool  tsTable = input.bool(true, "Stats table (winrate, RR)", group = G_SW)
-float tsBuf   = input.float(0.1, "SL buffer beyond sweep wick (× ATR 14)", minval = 0.0, step = 0.05, group = G_SW)
-float tsMinR  = input.float(1.0, "Min RR to take the trade", minval = 0.0, step = 0.1, group = G_SW, tooltip = "Pas de position si la Cible est trop proche (RR < cette valeur).")
-int   tsRows  = input.int(5, "Recent trades in table", minval = 0, maxval = 15, group = G_SW)
-color tgC     = input.color(#FFCA28, "Target color", group = G_SW)
-color tsBullC = input.color(#00E6A8, "BUY / gain", group = G_SW)
-color tsBearC = input.color(#FF3B69, "SELL / loss", group = G_SW)
 
 string G_LG = "Leg profile (last pivot → now)"
 bool  lgOn   = input.bool(true, "Show leg profile", group = G_LG)
@@ -245,143 +237,6 @@ if swOn and swDn
 while array.size(swLbls) > 20
     label.delete(array.shift(swLbls))
 
-// signaux (test) : Sweep ✓ → position. Entrée à la clôture de la bougie du sweep,
-// SL derrière la mèche du sweep (+ marge), TP = Cible (POC de la jambe, sinon liquidité opposée la plus proche).
-// Une seule position à la fois ; SL et TP touchés sur la même bougie = SL (prudent).
-var int   tsPos = 0
-var float tsEn  = na
-var float tsSl  = na
-var float tsTp  = na
-var float tsRR  = na
-var int   tsEb  = 0
-var int   tsTm  = 0
-var line  tgLn  = na
-var line  tsSlLn = na
-var label tgLb  = na
-var int   tsN   = 0
-var int   tsW   = 0
-var float tsSumR  = 0.0
-var float tsSumRR = 0.0
-var array<string> tsRecT = array.new<string>()
-var array<float>  tsRecR = array.new<float>()
-var array<int>    tsRecD = array.new<int>()
-var array<line>   tsLines = array.new<line>()
-var array<label>  tsLbls  = array.new<label>()
-bool tsOpenL = false
-bool tsOpenS = false
-
-// 1. position en cours : sortie au SL ou à la Cible
-if tgOn and tsPos != 0 and barstate.isconfirmed and bar_index > tsEb
-    bool hs = tsPos == 1 ? low <= tsSl : high >= tsSl
-    bool ht = tsPos == 1 ? high >= tsTp : low <= tsTp
-    if hs or ht
-        float r = hs ? -1.0 : tsRR
-        tsN += 1
-        tsW += hs ? 0 : 1
-        tsSumR += r
-        line.set_x2(tgLn, bar_index)
-        line.set_x2(tsSlLn, bar_index)
-        label.set_x(tgLb, bar_index)
-        label.set_text(tgLb, hs ? "✗ -1R" : "✓ +" + str.tostring(tsRR, "0.0") + "R")
-        array.push(tsRecT, str.format_time(tsTm, "dd/MM HH:mm"))
-        array.push(tsRecR, r)
-        array.push(tsRecD, tsPos)
-        if array.size(tsRecT) > 15
-            array.shift(tsRecT)
-            array.shift(tsRecR)
-            array.shift(tsRecD)
-        tsPos := 0
-    else
-        line.set_x2(tgLn, bar_index + 5)
-        line.set_x2(tsSlLn, bar_index + 5)
-        label.set_x(tgLb, bar_index + 5)
-
-// 2. nouvelle position sur un Sweep ✓ (à plat seulement)
-if tgOn and tsPos == 0 and barstate.isconfirmed and swUp != swDn
-    int d = swUp ? 1 : -1
-    [plo, prs, prv] = f_prof(na(legX) ? 100 : bar_index - legX + 1, lgRows)
-    float poc = f_poc(plo, prs, prv)
-    float t = na
-    if not na(poc) and (poc - close) * d > 0
-        t := poc
-    else
-        array<float> lv = d == 1 ? lqHL : lqLL
-        for y in lv
-            if (y - close) * d > 0 and (na(t) or math.abs(y - close) < math.abs(t - close))
-                t := y
-    float s    = d == 1 ? low - tsBuf * nz(atr) : high + tsBuf * nz(atr)
-    float risk = math.abs(close - s)
-    float rr   = not na(t) and risk > 0 ? math.abs(t - close) / risk : na
-    if not na(rr) and rr >= tsMinR
-        tsPos := d
-        tsEn  := close
-        tsSl  := s
-        tsTp  := t
-        tsRR  := rr
-        tsEb  := bar_index
-        tsTm  := time
-        tsSumRR += rr
-        tsOpenL := d == 1
-        tsOpenS := d == -1
-        color c = d == 1 ? tsBullC : tsBearC
-        tgLn   := line.new(bar_index, t, bar_index + 5, t, color = tgC, style = line.style_dashed)
-        tsSlLn := line.new(bar_index, s, bar_index + 5, s, color = color.new(tsBearC, 20), style = line.style_dotted)
-        tgLb   := label.new(bar_index + 5, t, "Cible", style = label.style_label_left, color = color.new(tgC, 100), textcolor = tgC, size = size.tiny)
-        label  sg = label.new(bar_index, d == 1 ? low : high, (d == 1 ? "BUY " : "SELL ") + str.tostring(rr, "0.0") + "R", style = d == 1 ? label.style_label_up : label.style_label_down, color = c, textcolor = #0B0E14, size = size.tiny, tooltip = "Entrée " + str.tostring(close, format.mintick) + "\nSL " + str.tostring(s, format.mintick) + "\nTP (Cible) " + str.tostring(t, format.mintick))
-        array.push(tsLines, tgLn)
-        array.push(tsLines, tsSlLn)
-        array.push(tsLbls, tgLb)
-        array.push(tsLbls, sg)
-        while array.size(tsLines) > 80
-            line.delete(array.shift(tsLines))
-        while array.size(tsLbls) > 80
-            label.delete(array.shift(tsLbls))
-
-// 3. petit tableau : résultats sur l'historique chargé + derniers trades
-var table tsTab = table.new(position.top_right, 2, 24, border_width = 1)
-if barstate.islast
-    table.clear(tsTab, 0, 0, 1, 23)
-    if tgOn and tsTable
-        color bg = color.new(chart.bg_color, 10)
-        color hb = color.new(chart.bg_color, 0)
-        color fg = chart.fg_color
-        float wr    = tsN > 0 ? 100.0 * tsW / tsN : na
-        float rrAvg = tsN + (tsPos != 0 ? 1 : 0) > 0 ? tsSumRR / (tsN + (tsPos != 0 ? 1 : 0)) : na
-        float exp   = tsN > 0 ? tsSumR / tsN : na
-        float need  = na(rrAvg) ? na : 100.0 / (1 + rrAvg)
-        table.cell(tsTab, 0, 0, "Sweep ✓ · test", text_color = fg, bgcolor = hb, text_size = size.small, text_formatting = text.format_bold)
-        table.cell(tsTab, 1, 0, tsPos == 1 ? "BUY en cours" : tsPos == -1 ? "SELL en cours" : "à plat", text_color = tsPos == 1 ? tsBullC : tsPos == -1 ? tsBearC : color.new(fg, 40), bgcolor = hb, text_size = size.small)
-        int r = 1
-        table.cell(tsTab, 0, r, "Trades", text_color = color.new(fg, 30), bgcolor = bg, text_size = size.small)
-        table.cell(tsTab, 1, r, str.tostring(tsN) + "  (" + str.tostring(tsW) + " ✓ / " + str.tostring(tsN - tsW) + " ✗)", text_color = fg, bgcolor = bg, text_size = size.small)
-        r += 1
-        table.cell(tsTab, 0, r, "Winrate", text_color = color.new(fg, 30), bgcolor = bg, text_size = size.small)
-        table.cell(tsTab, 1, r, na(wr) ? "—" : str.tostring(wr, "0.0") + " %", text_color = na(wr) or na(need) ? fg : wr >= need ? tsBullC : tsBearC, bgcolor = bg, text_size = size.small)
-        r += 1
-        table.cell(tsTab, 0, r, "RR moyen", text_color = color.new(fg, 30), bgcolor = bg, text_size = size.small)
-        table.cell(tsTab, 1, r, na(rrAvg) ? "—" : str.tostring(rrAvg, "0.00"), text_color = fg, bgcolor = bg, text_size = size.small)
-        r += 1
-        table.cell(tsTab, 0, r, "Winrate mini (rentable)", text_color = color.new(fg, 30), bgcolor = bg, text_size = size.small)
-        table.cell(tsTab, 1, r, na(need) ? "—" : str.tostring(need, "0.0") + " %", text_color = fg, bgcolor = bg, text_size = size.small)
-        r += 1
-        table.cell(tsTab, 0, r, "Total", text_color = color.new(fg, 30), bgcolor = bg, text_size = size.small)
-        table.cell(tsTab, 1, r, (tsSumR >= 0 ? "+" : "") + str.tostring(tsSumR, "0.0") + " R", text_color = tsSumR >= 0 ? tsBullC : tsBearC, bgcolor = bg, text_size = size.small)
-        r += 1
-        table.cell(tsTab, 0, r, "Par trade", text_color = color.new(fg, 30), bgcolor = bg, text_size = size.small)
-        table.cell(tsTab, 1, r, na(exp) ? "—" : (exp >= 0 ? "+" : "") + str.tostring(exp, "0.00") + " R", text_color = na(exp) ? fg : exp >= 0 ? tsBullC : tsBearC, bgcolor = bg, text_size = size.small)
-        r += 1
-        int nr = array.size(tsRecT)
-        if tsRows > 0 and nr > 0
-            table.cell(tsTab, 0, r, "Derniers trades", text_color = fg, bgcolor = hb, text_size = size.small, text_formatting = text.format_bold)
-            table.cell(tsTab, 1, r, "", bgcolor = hb)
-            r += 1
-            for k = 0 to math.min(nr, tsRows) - 1
-                int   i  = nr - 1 - k
-                float rv = array.get(tsRecR, i)
-                table.cell(tsTab, 0, r, array.get(tsRecT, i) + (array.get(tsRecD, i) == 1 ? "  BUY" : "  SELL"), text_color = color.new(fg, 30), bgcolor = bg, text_size = size.small)
-                table.cell(tsTab, 1, r, (rv >= 0 ? "✓ +" : "✗ ") + str.tostring(rv, "0.0") + " R", text_color = rv >= 0 ? tsBullC : tsBearC, bgcolor = bg, text_size = size.small)
-                r += 1
-
 // dessin (dernière bougie) : BSL / SSL avec leur force, profil de jambe
 var array<line>  lqLines = array.new<line>()
 var array<label> lqLbls  = array.new<label>()
@@ -468,6 +323,7 @@ bool vpNew = vpPer == "Day" ? timeframe.change("D") : vpPer == "Week" ? timefram
 var int vpStart = 0
 if vpNew
     vpStart := bar_index
+var float vpPocY = na
 var array<box>   vpBoxes = array.new<box>()
 var array<line>  vpLns   = array.new<line>()
 var array<label> vpLbs   = array.new<label>()
@@ -486,6 +342,7 @@ if barstate.islast
     array.clear(vpBoxes)
     array.clear(vpLns)
     array.clear(vpLbs)
+    vpPocY := na
     if vpOn
         int n = vpPer == "Last N bars" or not vpIntra ? vpN : bar_index - vpStart + 1
         n := math.min(n, 1500, bar_index + 1)
@@ -508,6 +365,7 @@ if barstate.islast
                     array.set(rv, r, array.get(rv, r) + share)
             int   poc  = array.indexof(rv, array.max(rv))
             float maxV = array.get(rv, poc)
+            vpPocY := lo + (poc + 0.5) * rs
             // zone de valeur : on part du POC et on ajoute le côté le plus chargé jusqu'au % voulu
             float acc = maxV
             int   up = poc
@@ -540,9 +398,88 @@ if barstate.islast
                 f_vpLine(xS, xe, lo + dn * rs, "VAL", vpVaC)
 
 // ============================================================================
+// FIBONACCI AUTOMATIQUE + ZONE OTE + CONFLUENCE
+//   • Jambe = du pivot confirmé précédent (départ, niveau 1) au dernier pivot confirmé (arrivée, niveau 0).
+//     Jambe haussière : creux → sommet ; baissière : sommet → creux. Recalculée à chaque nouveau swing.
+//   • Niveaux 0 / 0,5 / 0,618 / 0,705 / 0,786 / 1 ; zone OTE = 0,62 – 0,79 (retracement où l'on cherche l'entrée).
+//   • Confluence : niveau clé, BSL / SSL ou POC du jour dans la zone OTE → zone surlignée + « OTE + PDL ».
+// ============================================================================
+string G_FB = "Fibonacci (auto)"
+bool  fbOn   = input.bool(true, "Show Fibonacci", group = G_FB)
+int   fbLen  = input.int(10, "Swing length", minval = 2, maxval = 100, group = G_FB)
+int   fbExt  = input.int(15, "Right extension (bars)", minval = 0, maxval = 200, group = G_FB)
+color fbC    = input.color(#787B86, "Levels", group = G_FB)
+color fbOteC = input.color(#00BCD4, "OTE zone", group = G_FB)
+color fbCfC  = input.color(#FFCA28, "OTE with confluence", group = G_FB)
+bool  fbCf   = input.bool(true, "Confluence (key levels, BSL / SSL, POC)", group = G_FB)
+
+var float fbH  = na
+var int   fbHT = na
+var float fbL  = na
+var int   fbLT = na
+var int   fbLast = 0          // 1 : dernier pivot = sommet (jambe haussière), -1 : creux (jambe baissière)
+float fbPH = ta.pivothigh(high, fbLen, fbLen)
+float fbPL = ta.pivotlow(low, fbLen, fbLen)
+if not na(fbPH)
+    fbH := fbPH
+    fbHT := time[fbLen]
+    fbLast := 1
+if not na(fbPL)
+    fbL := fbPL
+    fbLT := time[fbLen]
+    fbLast := -1
+
+var array<line>  fbLines = array.new<line>()
+var array<label> fbLbls  = array.new<label>()
+var array<box>   fbBoxes = array.new<box>()
+if barstate.islast
+    for l in fbLines
+        line.delete(l)
+    for b in fbLbls
+        label.delete(b)
+    for b in fbBoxes
+        box.delete(b)
+    array.clear(fbLines)
+    array.clear(fbLbls)
+    array.clear(fbBoxes)
+    if fbOn and not na(fbH) and not na(fbL) and fbLast != 0 and fbH > fbL
+        float y0 = fbLast == 1 ? fbH : fbL            // arrivée (0)
+        float y1 = fbLast == 1 ? fbL : fbH            // départ (1)
+        int   t1 = fbLast == 1 ? fbLT : fbHT
+        int   xe = time + fbExt * timeframe.in_seconds() * 1000
+        array<float>  lv = array.from(0.0, 0.5, 0.618, 0.705, 0.786, 1.0)
+        for v in lv
+            float y = y0 + (y1 - y0) * v
+            bool  key = v == 0.5 or v == 0.705
+            array.push(fbLines, line.new(t1, y, xe, y, xloc = xloc.bar_time, color = color.new(fbC, key ? 20 : 45), style = v == 0.0 or v == 1.0 ? line.style_solid : line.style_dashed))
+            array.push(fbLbls, label.new(xe, y, (v == 0.5 ? "0.5 EQ" : str.tostring(v)) + "  " + str.tostring(y, format.mintick), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(fbC, 100), textcolor = fbC, size = size.tiny))
+        // zone OTE et confluence
+        float oA = y0 + (y1 - y0) * 0.62
+        float oB = y0 + (y1 - y0) * 0.79
+        float oTop = math.max(oA, oB)
+        float oBot = math.min(oA, oB)
+        float tol  = 0.1 * nz(atr)
+        string cf = ""
+        if fbCf
+            int nk = array.size(kY)
+            if nk > 0
+                for k = 0 to nk - 1
+                    float y = array.get(kY, k)
+                    if y >= oBot - tol and y <= oTop + tol
+                        cf += (cf == "" ? "" : " / ") + array.get(kNm, k)
+            for y in lqHL
+                if y >= oBot - tol and y <= oTop + tol
+                    cf += (cf == "" ? "" : " / ") + "BSL" + lqTag
+            for y in lqLL
+                if y >= oBot - tol and y <= oTop + tol
+                    cf += (cf == "" ? "" : " / ") + "SSL" + lqTag
+            if not na(vpPocY) and vpPocY >= oBot - tol and vpPocY <= oTop + tol
+                cf += (cf == "" ? "" : " / ") + "POC"
+        color zc = cf != "" ? fbCfC : fbOteC
+        array.push(fbBoxes, box.new(t1, oTop, xe, oBot, xloc = xloc.bar_time, border_color = color.new(zc, 50), bgcolor = color.new(zc, cf != "" ? 78 : 88), text = "OTE" + (cf != "" ? " + " + cf : "") + (fbLast == 1 ? "  (achat)" : "  (vente)"), text_size = size.tiny, text_color = zc, text_halign = text.align_left, text_valign = text.align_top))
+
+// ============================================================================
 // ALERTES
 // ============================================================================
 alertcondition(swUp, "Sweep SSL ✓", "CX Struct : SSL pris avec retour et volume (Sweep ✓) sur {{ticker}} ({{interval}})")
-alertcondition(tsOpenL, "BUY (Sweep SSL)", "CX Struct : BUY après Sweep SSL ✓ sur {{ticker}} ({{interval}})")
-alertcondition(tsOpenS, "SELL (Sweep BSL)", "CX Struct : SELL après Sweep BSL ✓ sur {{ticker}} ({{interval}})")
 alertcondition(swDn, "Sweep BSL ✓", "CX Struct : BSL pris avec retour et volume (Sweep ✓) sur {{ticker}} ({{interval}})")
