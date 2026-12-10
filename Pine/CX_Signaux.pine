@@ -30,6 +30,8 @@ int   stWinH  = input.int(8, "Écart de temps maximal entre les pivots (heures)"
 int   stExt   = input.int(10, "Prolongement à droite (bougies)", minval = 0, maxval = 100, group = G_ST)
 color stUpC   = input.color(#089981, "HH / HL", group = G_ST)
 color stDnC   = input.color(#F23645, "LH / LL", group = G_ST)
+int   stW3    = input.int(3, "Épaisseur ×3", minval = 1, maxval = 6, group = G_ST)
+int   stW2    = input.int(2, "Épaisseur ×2", minval = 1, maxval = 6, group = G_ST)
 
 // pivots d'une UT : prix, type (1 = HH / HL, -1 = LH / LL, 0 = premier pivot) et heure ; tendance de l'UT
 f_struct(int len) =>
@@ -94,11 +96,11 @@ f_name(int side, int tag) =>
 f_style(Mk m) =>
     color c = m.tag == 1 ? stUpC : stDnC
     bool strong = m.cnt >= 3
-    line.set_color(m.ln, color.new(c, strong ? 0 : 55))
-    line.set_width(m.ln, strong ? 2 : 1)
-    line.set_style(m.ln, strong ? line.style_solid : line.style_dotted)
+    line.set_color(m.ln, color.new(c, strong ? 0 : 35))
+    line.set_width(m.ln, strong ? stW3 : stW2)
+    line.set_style(m.ln, line.style_solid)
     label.set_text(m.lb, f_name(m.side, m.tag) + " ×" + str.tostring(m.cnt))
-    label.set_textcolor(m.lb, color.new(c, strong ? 0 : 40))
+    label.set_textcolor(m.lb, color.new(c, strong ? 0 : 20))
 
 // nouveau pivot d'une UT : cherche le même pivot (même côté, même type, même prix, même moment) sur les autres UT
 f_addPivot(float y, int side, int tag, int t, int tf) =>
@@ -130,7 +132,7 @@ f_addPivot(float y, int side, int tag, int t, int tf) =>
                         f_style(m)
             if not found and (cnt >= 3 or st2On)
                 line  ln = line.new(tMax, y, time, y, xloc = xloc.bar_time)
-                label lb = label.new(tMax, y, "", xloc = xloc.bar_time, style = side == 1 ? label.style_label_down : label.style_label_up, color = color.new(color.black, 100), size = size.small)
+                label lb = label.new(time, y, "", xloc = xloc.bar_time, style = label.style_label_left, color = color.new(color.black, 100), size = size.tiny, text_formatting = text.format_bold)
                 Mk m = Mk.new(y, side, tag, cnt, tMax, ln, lb, true)
                 f_style(m)
                 array.push(marks, m)
@@ -156,8 +158,10 @@ for m in marks
         if barstate.isconfirmed and (m.side == 1 ? close > m.y : close < m.y)
             m.live := false
             line.set_x2(m.ln, time)
+            label.set_x(m.lb, time)
         else
             line.set_x2(m.ln, xeT)
+            label.set_x(m.lb, xeT)
 
 // B. direction : type du dernier swing de chaque UT (HH / HL = haussière, LH / LL = baissière)
 int stAlign = mTr == 1 and hTr == 1 and qTr == 1 ? 1 : mTr == -1 and hTr == -1 and qTr == -1 ? -1 : 0
@@ -165,8 +169,8 @@ int stMaj   = (mTr + hTr + qTr) >= 2 ? 1 : (mTr + hTr + qTr) <= -2 ? -1 : 0
 var table stT = table.new(position.top_right, 2, 4, border_width = 1)
 f_cell(int r, string nm, int tr, int sd) =>
     color bg = color.new(chart.bg_color, 10)
-    table.cell(stT, 0, r, nm, text_color = color.new(chart.fg_color, 30), bgcolor = bg, text_size = size.small)
-    table.cell(stT, 1, r, tr == 0 ? "—" : (tr == 1 ? "↑ " : "↓ ") + f_name(sd, tr), text_color = tr == 1 ? stUpC : tr == -1 ? stDnC : color.new(chart.fg_color, 40), bgcolor = bg, text_size = size.small)
+    table.cell(stT, 0, r, nm, text_color = color.new(chart.fg_color, 30), bgcolor = bg, text_size = size.tiny, text_formatting = text.format_bold)
+    table.cell(stT, 1, r, tr == 0 ? "—" : (tr == 1 ? "↑ " : "↓ ") + f_name(sd, tr), text_color = tr == 1 ? stUpC : tr == -1 ? stDnC : color.new(chart.fg_color, 40), bgcolor = bg, text_size = size.tiny, text_formatting = text.format_bold)
 if barstate.islast
     table.clear(stT, 0, 0, 1, 3)
     if stTab
@@ -174,8 +178,8 @@ if barstate.islast
         f_cell(1, "H1", hTr, hSd)
         f_cell(2, "H4", qTr, qSd)
         color bg = color.new(chart.bg_color, 0)
-        table.cell(stT, 0, 3, "Alignée", text_color = chart.fg_color, bgcolor = bg, text_size = size.small, text_formatting = text.format_bold)
-        table.cell(stT, 1, 3, stAlign == 1 ? "↑ ×3" : stAlign == -1 ? "↓ ×3" : "non", text_color = stAlign == 1 ? stUpC : stAlign == -1 ? stDnC : color.new(chart.fg_color, 40), bgcolor = bg, text_size = size.small, text_formatting = text.format_bold)
+        table.cell(stT, 0, 3, "Alignée", text_color = chart.fg_color, bgcolor = bg, text_size = size.tiny, text_formatting = text.format_bold)
+        table.cell(stT, 1, 3, stAlign == 1 ? "↑ ×3" : stAlign == -1 ? "↓ ×3" : "non", text_color = stAlign == 1 ? stUpC : stAlign == -1 ? stDnC : color.new(chart.fg_color, 40), bgcolor = bg, text_size = size.tiny, text_formatting = text.format_bold)
 
 
 // ----------------------------------------------------------------------------
@@ -188,6 +192,7 @@ bool   c4On   = input.bool(true, "Afficher CRT 4H", group = G_C4)
 color  c4C    = input.color(#9C27B0, "Couleur", group = G_C4)
 bool   c4Eq   = input.bool(true, "Équilibre (0,5)", group = G_C4)
 int    c4Keep = input.int(3, "CRT gardées", minval = 1, maxval = 20, group = G_C4)
+int    c4W    = input.int(2, "Épaisseur C1 haut / bas", minval = 1, maxval = 6, group = G_C4)
 
 type Crt4
     int   dir
@@ -214,11 +219,11 @@ if c4Dir != 0
     for o in c4s
         o.live := false
     float x2 = c4Dir == 1 ? q2L : q2H
-    line ka = line.new(q1T, q1H, time, q1H, xloc = xloc.bar_time, color = c4C)
-    line kb = line.new(q1T, q1L, time, q1L, xloc = xloc.bar_time, color = c4C)
+    line ka = line.new(q1T, q1H, time, q1H, xloc = xloc.bar_time, color = c4C, width = c4W)
+    line kb = line.new(q1T, q1L, time, q1L, xloc = xloc.bar_time, color = c4C, width = c4W)
     line kx = line.new(q1T, x2, time, x2, xloc = xloc.bar_time, color = color.new(c4C, 30), style = line.style_dotted)
     line ke = c4Eq ? line.new(q1T, (q1H + q1L) / 2, time, (q1H + q1L) / 2, xloc = xloc.bar_time, color = color.new(c4C, 50), style = line.style_dashed) : na
-    label kl = label.new(time, c4Dir == 1 ? q1H : q1L, "CRT H4 " + (c4Dir == 1 ? "▲" : "▼"), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(c4C, 100), textcolor = c4C, size = size.tiny)
+    label kl = label.new(time, c4Dir == 1 ? q1H : q1L, "CRT H4 " + (c4Dir == 1 ? "▲" : "▼"), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(c4C, 100), textcolor = c4C, size = size.tiny, text_formatting = text.format_bold)
     array.push(c4s, Crt4.new(c4Dir, q1H, q1L, x2, true, ka, kb, kx, ke, kl))
     if array.size(c4s) > c4Keep
         Crt4 o = array.shift(c4s)
