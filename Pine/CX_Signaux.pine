@@ -33,8 +33,8 @@ int   stWinH  = input.int(8, "Écart de temps maximal entre les pivots (heures)"
 int   stExt   = input.int(10, "Prolongement à droite (bougies)", minval = 0, maxval = 100, group = G_ST)
 color stUpC   = input.color(#089981, "HH / HL", group = G_ST)
 color stDnC   = input.color(#F23645, "LH / LL", group = G_ST)
-int   stW3    = input.int(3, "Épaisseur ×3", minval = 1, maxval = 6, group = G_ST)
-int   stW2    = input.int(2, "Épaisseur ×2", minval = 1, maxval = 6, group = G_ST)
+int   stW3    = input.int(1, "Épaisseur ×3", minval = 1, maxval = 6, group = G_ST)
+int   stW2    = input.int(1, "Épaisseur ×2", minval = 1, maxval = 6, group = G_ST)
 
 // pivots d'une UT : prix, type (1 = HH / HL, -1 = LH / LL, 0 = premier pivot) et heure ; tendance de l'UT
 f_struct(int len) =>
@@ -208,7 +208,7 @@ bool   c4On   = input.bool(true, "Afficher CRT 4H", group = G_C4)
 color  c4C    = input.color(#9C27B0, "Couleur", group = G_C4)
 bool   c4Eq   = input.bool(true, "Équilibre (0,5)", group = G_C4)
 int    c4Keep = input.int(3, "CRT gardées", minval = 1, maxval = 20, group = G_C4)
-int    c4W    = input.int(2, "Épaisseur C1 haut / bas", minval = 1, maxval = 6, group = G_C4)
+int    c4W    = input.int(1, "Épaisseur C1 haut / bas", minval = 1, maxval = 6, group = G_C4)
 
 type Crt4
     int   dir
@@ -237,8 +237,8 @@ if c4Dir != 0
     float x2 = c4Dir == 1 ? q2L : q2H
     line ka = line.new(q1T, q1H, time, q1H, xloc = xloc.bar_time, color = c4C, width = c4W)
     line kb = line.new(q1T, q1L, time, q1L, xloc = xloc.bar_time, color = c4C, width = c4W)
-    line kx = line.new(q1T, x2, time, x2, xloc = xloc.bar_time, color = color.new(c4C, 30), style = line.style_dotted)
-    line ke = c4Eq ? line.new(q1T, (q1H + q1L) / 2, time, (q1H + q1L) / 2, xloc = xloc.bar_time, color = color.new(c4C, 50), style = line.style_dashed) : na
+    line kx = line.new(q1T, x2, time, x2, xloc = xloc.bar_time, color = color.new(c4C, 30), style = line.style_solid)
+    line ke = c4Eq ? line.new(q1T, (q1H + q1L) / 2, time, (q1H + q1L) / 2, xloc = xloc.bar_time, color = color.new(c4C, 50), style = line.style_solid) : na
     label kl = label.new(time, c4Dir == 1 ? q1H : q1L, "CRT H4 " + (c4Dir == 1 ? "▲" : "▼"), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(c4C, 100), textcolor = c4C, size = size.tiny, text_formatting = text.format_bold)
     array.push(c4s, Crt4.new(c4Dir, q1H, q1L, x2, true, ka, kb, kx, ke, kl))
     if array.size(c4s) > c4Keep
@@ -318,7 +318,7 @@ if rbOn and barstate.isconfirmed and not na(rbAtr) and bar_index >= 1
             rbPU := -1
             rbPD := -1
             rbBox := box.new(bar_index - rbLen + 1, rbHH, bar_index, rbLL, border_color = color.new(#2962FF, 40), bgcolor = color.new(#2962FF, 88))
-            rbMid := line.new(bar_index - rbLen + 1, (rbHH + rbLL) / 2, bar_index, (rbHH + rbLL) / 2, color = #787B86, style = line.style_dashed)
+            rbMid := line.new(bar_index - rbLen + 1, (rbHH + rbLL) / 2, bar_index, (rbHH + rbLL) / 2, color = #787B86, style = line.style_solid)
             array.push(rbBoxes, rbBox)
             array.push(rbMids, rbMid)
             if array.size(rbBoxes) > rbKeep
@@ -413,7 +413,7 @@ bool  showSup = input.bool(true, "Supports (rising lows)", group = G_TL)
 bool  showRes = input.bool(true, "Resistances (falling highs)", group = G_TL)
 color supC    = input.color(#131722, "Support color", group = G_TL)
 color resC    = input.color(#131722, "Resistance color", group = G_TL)
-int   lw      = input.int(2, "Line width", minval = 1, maxval = 4, group = G_TL)
+int   lw      = input.int(1, "Line width", minval = 1, maxval = 4, group = G_TL)
 int   maxLive = input.int(2, "Active lines per side", minval = 1, maxval = 10, group = G_TL)
 int   extR    = input.int(30, "Right extension (bars)", minval = 0, maxval = 400, group = G_TL)
 int   keepBr  = input.int(1, "Broken lines kept per side", minval = 0, maxval = 10, group = G_TL)
@@ -530,7 +530,7 @@ if barstate.isconfirmed
             if broken
                 color c = color.new(f_tlColor(t.dir), 55)
                 line.set_xy2(t.ln, bar_index, y)
-                line.set_style(t.ln, line.style_dashed)
+                line.set_style(t.ln, line.style_solid)
                 line.set_color(t.ln, c)
                 label.delete(t.lb)
                 t.lb := brLbl ? label.new(bar_index, y, "Break", style = t.dir == 1 ? label.style_label_upper_left : label.style_label_lower_left, color = color.new(c, 100), textcolor = c, size = size.tiny, text_formatting = text.format_bold) : na
