@@ -1,6 +1,6 @@
 // This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
 // CX Structure · niveaux clés + liquidité BSL / SSL + volume profile + Fibonacci
-//   • Niveaux clés : PDH / PDL, PWH / PWL, PMH / PML, ouverture du jour, de la semaine et de l'année.
+//   • Niveaux clés : PDH / PDL, PWH / PWL, PMH / PML, ouverture du jour, de la semaine et de l'année, 50 % de la bougie M15.
 //   • Liquidité au repos BSL / SSL notée par le volume (● / ●● / ●●●), Sweep ✓ confirmé par le volume,
 //     profil de volume de la jambe en cours (dernier pivot → maintenant).
 //   • Fibonacci automatique sur la dernière jambe, zone OTE 0,62 – 0,79, confluence avec niveaux clés / BSL / SSL / POC.
@@ -28,6 +28,8 @@ bool   kWO    = input.bool(true, "Week open", group = G_K)
 color  kWOc   = input.color(#00BCD4, "Week open color", group = G_K)
 bool   kYO    = input.bool(true, "Year open", group = G_K)
 color  kYOc   = input.color(#E91E63, "Year open color", group = G_K)
+bool   k15    = input.bool(true, "50% M15 candle", group = G_K, tooltip = "Milieu (50 %) de la dernière bougie M15 terminée. Visible sous le M15.")
+color  k15c   = input.color(#FF7043, "50% M15 color", group = G_K)
 string kStyIn = input.string("Dashed", "Line style", options = ["Solid", "Dashed", "Dotted"], group = G_K)
 int    kExt   = input.int(15, "Right extension (bars)", minval = 0, maxval = 300, group = G_K)
 bool   kPrice = input.bool(true, "Price in labels", group = G_K)
@@ -39,6 +41,8 @@ string kSty   = kStyIn == "Solid" ? line.style_solid : kStyIn == "Dotted" ? line
 [wH, wL, wT, wO] = request.security(syminfo.tickerid, "W", [high[1], low[1], time, open], lookahead = barmerge.lookahead_on)
 [mH, mL, mT]     = request.security(syminfo.tickerid, "M", [high[1], low[1], time], lookahead = barmerge.lookahead_on)
 [yT, yO]         = request.security(syminfo.tickerid, "12M", [time, open], lookahead = barmerge.lookahead_on)
+// 50 % de la dernière bougie M15 terminée (pas de repeinture)
+[q15M, q15T]     = request.security(syminfo.tickerid, "15", [(high[1] + low[1]) / 2, time[1]], lookahead = barmerge.lookahead_on)
 
 var array<line>  kLines = array.new<line>()
 var array<label> kLbls  = array.new<label>()
@@ -82,6 +86,8 @@ if barstate.islast
             f_kl(wT, wO, "Week open", kWOc, xr)
         if kYO
             f_kl(yT, yO, "Year open", kYOc, xr)
+        if k15 and timeframe.in_seconds() < 900
+            f_kl(q15T, q15M, "50% M15", k15c, xr)
         // étiquettes : niveaux à moins de « Label merge » l'un de l'autre → une seule étiquette « PDL / Week open »
         int n = array.size(kY)
         if n > 0

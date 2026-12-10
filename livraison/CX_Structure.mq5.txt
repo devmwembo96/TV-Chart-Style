@@ -49,6 +49,8 @@ input bool   KWO        = true;              // Week open
 input color  KWOc       = C'0,188,212';      // Week open : couleur
 input bool   KYO        = true;              // Year open
 input color  KYOc       = C'233,30,99';      // Year open : couleur
+input bool   K15        = true;              // 50% M15 candle (dernière bougie M15 terminée)
+input color  K15c       = C'255,112,67';     // 50% M15 : couleur
 input ENUM_LS KSty      = sLsDsh;            // Line style
 input int    KExt       = 15;                // Right extension (bars)
 input bool   KPrice     = true;              // Price in labels
@@ -927,6 +929,9 @@ void Recalc()
             if(d.year == now.year && d.mon == 1) { KAdd(true, mt, iOpen(_Symbol, PERIOD_MN1, s), "Year open", KYOc, xe, kN, kY, kC); break; }
            }
         }
+      //--- 50 % de la dernière bougie M15 terminée
+      if(K15 && gPer < 900 && iTime(_Symbol, PERIOD_M15, 1) > 0)
+         KAdd(true, iTime(_Symbol, PERIOD_M15, 1), (iHigh(_Symbol, PERIOD_M15, 1) + iLow(_Symbol, PERIOD_M15, 1)) / 2.0, "50% M15", K15c, xe, kN, kY, kC);
       //--- étiquettes : niveaux plus proches que « merge » → une seule étiquette « PDL / Week open »
       int n = ArraySize(kY);
       int idx[]; ArrayResize(idx, n);
