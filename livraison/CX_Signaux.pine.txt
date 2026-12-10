@@ -4,7 +4,7 @@
 //   • Structure M15 / H1 / H4 (graphique M1 à M15) :
 //       A. même niveau : un sommet / creux qui est un pivot de même type (HH, HL, LH, LL) sur les 3 UT → « HH ×3 »
 //          (« ×2 » plus discret quand 2 UT seulement sont d'accord) ; ligne jusqu'à ce qu'une clôture la casse.
-//       B. même direction : chaque UT est haussière (dernier sommet HH + dernier creux HL) ou baissière (LH + LL) ;
+//       B. même direction : le dernier swing de chaque UT est HH / HL (haussière) ou LH / LL (baissière) ;
 //          petit tableau M15 / H1 / H4 et « Alignée ↑ / ↓ ».
 //   • Bougies (pin bar, englobante, sortie d'inside bar) colorées seulement si :
 //       1. la bougie touche un niveau (structure ×2 / ×3, CRT 4H, PDH / PDL) ;
@@ -37,29 +37,33 @@ f_struct(int len) =>
     float pl = ta.pivotlow(low, len, len)
     var float lastH = na
     var float lastL = na
-    var int   tagH  = 0
-    var int   tagL  = 0
+    var int   lastTag  = 0
+    var int   lastSide = 0
     int nH = 0
     int nL = 0
     if not na(ph)
         nH := na(lastH) ? 0 : ph > lastH ? 1 : -1
-        tagH := nH
+        if nH != 0
+            lastTag := nH
+            lastSide := 1
         lastH := ph
     if not na(pl)
         nL := na(lastL) ? 0 : pl > lastL ? 1 : -1
-        tagL := nL
+        if nL != 0
+            lastTag := nL
+            lastSide := -1
         lastL := pl
-    int trend = tagH == 1 and tagL == 1 ? 1 : tagH == -1 and tagL == -1 ? -1 : 0
-    [ph, nH, pl, nL, time[len], trend]
+    // tendance de l'UT = type du dernier swing confirmé : HH / HL → haussière, LH / LL → baissière
+    [ph, nH, pl, nL, time[len], lastTag, lastSide]
 
 // même calcul, valeurs de la bougie précédente (terminée) de l'UT
 f_structPrev(int len) =>
-    [ph, nH, pl, nL, tp, tr] = f_struct(len)
-    [ph[1], nH[1], pl[1], nL[1], tp[1], tr[1]]
+    [ph, nH, pl, nL, tp, tr, sd] = f_struct(len)
+    [ph[1], nH[1], pl[1], nL[1], tp[1], tr[1], sd[1]]
 
-[mPH, mNH, mPL, mNL, mT, mTr] = request.security(syminfo.tickerid, "15",  f_structPrev(stLen), lookahead = barmerge.lookahead_on)
-[hPH, hNH, hPL, hNL, hT, hTr] = request.security(syminfo.tickerid, "60",  f_structPrev(stLen), lookahead = barmerge.lookahead_on)
-[qPH, qNH, qPL, qNL, qT, qTr] = request.security(syminfo.tickerid, "240", f_structPrev(stLen), lookahead = barmerge.lookahead_on)
+[mPH, mNH, mPL, mNL, mT, mTr, mSd] = request.security(syminfo.tickerid, "15",  f_structPrev(stLen), lookahead = barmerge.lookahead_on)
+[hPH, hNH, hPL, hNL, hT, hTr, hSd] = request.security(syminfo.tickerid, "60",  f_structPrev(stLen), lookahead = barmerge.lookahead_on)
+[qPH, qNH, qPL, qNL, qT, qTr, qSd] = request.security(syminfo.tickerid, "240", f_structPrev(stLen), lookahead = barmerge.lookahead_on)
 bool mNew = timeframe.change("15")
 bool hNew = timeframe.change("60")
 bool qNew = timeframe.change("240")
@@ -155,20 +159,20 @@ for m in marks
         else
             line.set_x2(m.ln, xeT)
 
-// B. direction : chaque UT haussière (HH + HL), baissière (LH + LL) ou neutre
+// B. direction : type du dernier swing de chaque UT (HH / HL = haussière, LH / LL = baissière)
 int stAlign = mTr == 1 and hTr == 1 and qTr == 1 ? 1 : mTr == -1 and hTr == -1 and qTr == -1 ? -1 : 0
 int stMaj   = (mTr + hTr + qTr) >= 2 ? 1 : (mTr + hTr + qTr) <= -2 ? -1 : 0
 var table stT = table.new(position.top_right, 2, 4, border_width = 1)
-f_cell(int r, string nm, int tr) =>
+f_cell(int r, string nm, int tr, int sd) =>
     color bg = color.new(chart.bg_color, 10)
     table.cell(stT, 0, r, nm, text_color = color.new(chart.fg_color, 30), bgcolor = bg, text_size = size.small)
-    table.cell(stT, 1, r, tr == 1 ? "↑" : tr == -1 ? "↓" : "—", text_color = tr == 1 ? stUpC : tr == -1 ? stDnC : color.new(chart.fg_color, 40), bgcolor = bg, text_size = size.small)
+    table.cell(stT, 1, r, tr == 0 ? "—" : (tr == 1 ? "↑ " : "↓ ") + f_name(sd, tr), text_color = tr == 1 ? stUpC : tr == -1 ? stDnC : color.new(chart.fg_color, 40), bgcolor = bg, text_size = size.small)
 if barstate.islast
     table.clear(stT, 0, 0, 1, 3)
     if stTab
-        f_cell(0, "M15", mTr)
-        f_cell(1, "H1", hTr)
-        f_cell(2, "H4", qTr)
+        f_cell(0, "M15", mTr, mSd)
+        f_cell(1, "H1", hTr, hSd)
+        f_cell(2, "H4", qTr, qSd)
         color bg = color.new(chart.bg_color, 0)
         table.cell(stT, 0, 3, "Alignée", text_color = chart.fg_color, bgcolor = bg, text_size = size.small, text_formatting = text.format_bold)
         table.cell(stT, 1, 3, stAlign == 1 ? "↑ ×3" : stAlign == -1 ? "↓ ×3" : "non", text_color = stAlign == 1 ? stUpC : stAlign == -1 ? stDnC : color.new(chart.fg_color, 40), bgcolor = bg, text_size = size.small, text_formatting = text.format_bold)
@@ -294,19 +298,22 @@ var int   ibB = na
 var box   ibBox = na
 bool ibBull = false
 bool ibBear = false
+box  ibDone = na
 if paIb and barstate.isconfirmed
     if not na(ibH)
         if close > ibH or close < ibL
             ibBull := close > ibH
             ibBear := close < ibL
             box.set_right(ibBox, bar_index)
+            ibDone := ibBox
             ibH := na
         else if bar_index - ibB > paIbMax
             box.delete(ibBox)
             ibH := na
         else
             box.set_right(ibBox, bar_index)
-    if na(ibH) and not ibBull and not ibBear and high < high[1] and low > low[1]
+    // nouvelle inside bar : seulement si la bougie mère touche un niveau (filtre 1), sinon rien n'est dessiné
+    if na(ibH) and not ibBull and not ibBear and high < high[1] and low > low[1] and (not paLvl or f_touch(low[1], high[1]))
         ibH := high[1]
         ibL := low[1]
         ibB := bar_index
@@ -314,6 +321,12 @@ if paIb and barstate.isconfirmed
 
 bool sigBull = paOn and barstate.isconfirmed and (pinBull or engBull or ibBull) and f_dirOk(1) and (not paLvl or f_touch(ibBull ? math.min(low, nz(ibL[1], low)) : low, high))
 bool sigBear = paOn and barstate.isconfirmed and (pinBear or engBear or ibBear) and f_dirOk(-1) and (not paLvl or f_touch(low, ibBear ? math.max(high, nz(ibH[1], high)) : high))
+// boîte de la bougie mère gardée seulement si sa sortie a donné une bougie de signal
+if not na(ibDone)
+    if (ibBull and sigBull) or (ibBear and sigBear)
+        box.set_border_color(ibDone, color.new(ibBull ? paBullC : paBearC, 40))
+    else
+        box.delete(ibDone)
 barcolor(sigBull ? paBullC : sigBear ? paBearC : na, title = "Bougie de signal")
 alertcondition(sigBull, "Bougie haussière sur niveau", "CX Signaux : bougie haussière (pin bar / englobante / inside bar) sur niveau, structure alignée, {{ticker}} ({{interval}})")
 alertcondition(sigBear, "Bougie baissière sur niveau", "CX Signaux : bougie baissière (pin bar / englobante / inside bar) sur niveau, structure alignée, {{ticker}} ({{interval}})")
