@@ -1,6 +1,6 @@
 // This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
 // CX Structure · niveaux clés + liquidité BSL / SSL + volume profile + Fibonacci
-//   • Niveaux clés : PDH / PDL, PWH / PWL, PMH / PML, ouverture du jour, de la semaine et de l'année, 50 % de la bougie M15.
+//   • Niveaux clés : PDH / PDL, PWH / PWL, PMH / PML, ouverture du jour, de la semaine et de l'année, 50 % des bougies M15 et H1.
 //   • Liquidité au repos BSL / SSL notée par le volume (● / ●● / ●●●), Sweep ✓ confirmé par le volume,
 //     profil de volume de la jambe en cours (dernier pivot → maintenant).
 //   • Fibonacci automatique sur la dernière jambe, zone OTE 0,62 – 0,79, confluence avec niveaux clés / BSL / SSL / POC.
@@ -30,6 +30,8 @@ bool   kYO    = input.bool(true, "Year open", group = G_K)
 color  kYOc   = input.color(#E91E63, "Year open color", group = G_K)
 bool   k15    = input.bool(true, "50% M15 candle", group = G_K, tooltip = "Milieu (50 %) de la dernière bougie M15 terminée. Visible sous le M15.")
 color  k15c   = input.color(#FF7043, "50% M15 color", group = G_K)
+bool   k1h    = input.bool(true, "50% H1 candle", group = G_K, tooltip = "Milieu (50 %) de la dernière bougie H1 terminée. Visible sous le H1.")
+color  k1hc   = input.color(#26A69A, "50% H1 color", group = G_K)
 string kStyIn = input.string("Dashed", "Line style", options = ["Solid", "Dashed", "Dotted"], group = G_K)
 int    kExt   = input.int(15, "Right extension (bars)", minval = 0, maxval = 300, group = G_K)
 bool   kPrice = input.bool(true, "Price in labels", group = G_K)
@@ -43,6 +45,7 @@ string kSty   = kStyIn == "Solid" ? line.style_solid : kStyIn == "Dotted" ? line
 [yT, yO]         = request.security(syminfo.tickerid, "12M", [time, open], lookahead = barmerge.lookahead_on)
 // 50 % de la dernière bougie M15 terminée (pas de repeinture)
 [q15M, q15T]     = request.security(syminfo.tickerid, "15", [(high[1] + low[1]) / 2, time[1]], lookahead = barmerge.lookahead_on)
+[q1hM, q1hT]     = request.security(syminfo.tickerid, "60", [(high[1] + low[1]) / 2, time[1]], lookahead = barmerge.lookahead_on)
 
 var array<line>  kLines = array.new<line>()
 var array<label> kLbls  = array.new<label>()
@@ -88,6 +91,8 @@ if barstate.islast
             f_kl(yT, yO, "Year open", kYOc, xr)
         if k15 and timeframe.in_seconds() < 900
             f_kl(q15T, q15M, "50% M15", k15c, xr)
+        if k1h and timeframe.in_seconds() < 3600
+            f_kl(q1hT, q1hM, "50% H1", k1hc, xr)
         // étiquettes : niveaux à moins de « Label merge » l'un de l'autre → une seule étiquette « PDL / Week open »
         int n = array.size(kY)
         if n > 0
@@ -414,7 +419,7 @@ string G_FB = "Fibonacci (auto)"
 bool  fbOn   = input.bool(true, "Show Fibonacci", group = G_FB)
 int   fbLen  = input.int(10, "Swing length", minval = 2, maxval = 100, group = G_FB)
 int   fbExt  = input.int(15, "Right extension (bars)", minval = 0, maxval = 200, group = G_FB)
-color fbC    = input.color(#787B86, "Levels", group = G_FB)
+color fbC    = input.color(#D1D4DC, "Levels", group = G_FB)
 color fbOteC = input.color(#00BCD4, "OTE zone", group = G_FB)
 color fbCfC  = input.color(#FFCA28, "OTE with confluence", group = G_FB)
 bool  fbCf   = input.bool(true, "Confluence (key levels, BSL / SSL, POC)", group = G_FB)
