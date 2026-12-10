@@ -3,11 +3,11 @@
 //   • CX Range Breaker (unité du graphique) : range, Breakout / Vol Break, Wick Rev.
 //   • CRT 4H : modèle C1 / C2 en H4 projeté (haut / bas de C1, 0,5, mèche C2), ✓ cible atteinte, ✗ mèche C2 cassée.
 //   • Lignes de tendance automatiques (supports montants / résistances descendantes), prolongées un peu à droite.
-//   • Structure M1 / M5 / M15 / H1 / H4 (les UT plus petites que le graphique sont ignorées) :
+//   • Structure M1 / M5 / M15 (les UT plus petites que le graphique sont ignorées : graphique M1 pour les 3) :
 //       A. même niveau : un sommet / creux qui est un pivot de même type (HH, HL, LH, LL) sur plusieurs UT → « HH ×N »
 //          (« ×2 » plus discret quand 2 UT seulement sont d'accord) ; ligne jusqu'à ce qu'une clôture la casse.
 //       B. même direction : le dernier swing de chaque UT est HH / HL (haussière) ou LH / LL (baissière) ;
-//          petit tableau M15 / H1 / H4 et « Alignée ↑ / ↓ ».
+//          petit tableau M1 / M5 / M15 et « Alignée ↑ / ↓ ».
 //   • Bougies (pin bar, englobante, sortie d'inside bar) colorées seulement si :
 //       1. la bougie touche un niveau (structure ×2 / ×3, CRT 4H, PDH / PDL) ;
 //       2. elle va dans le sens de la structure alignée ;
@@ -20,11 +20,11 @@ indicator("CX Signaux", overlay = true, max_boxes_count = 200, max_labels_count 
 float atr = ta.atr(14)
 
 // ============================================================================
-// STRUCTURE MULTI-UT (M15 / H1 / H4)
+// STRUCTURE MULTI-UT (M1 / M5 / M15)
 // ============================================================================
-string G_ST = "Structure M1 / M5 / M15 / H1 / H4"
+string G_ST = "Structure M1 / M5 / M15"
 bool  stOn    = input.bool(true, "A. Niveaux alignés (même pivot sur plusieurs UT)", group = G_ST)
-int   stStrong = input.int(3, "A. Ligne forte à partir de ×", minval = 2, maxval = 5, group = G_ST)
+int   stStrong = input.int(3, "A. Ligne forte à partir de ×", minval = 2, maxval = 3, group = G_ST)
 bool  st2On   = input.bool(true, "A. Afficher aussi les niveaux plus faibles (discret)", group = G_ST)
 bool  stTab   = input.bool(true, "B. Tableau de direction", group = G_ST)
 int   stLen   = input.int(5, "Pivot length (chaque UT)", minval = 2, maxval = 20, group = G_ST)
@@ -73,21 +73,17 @@ bool onF = timeframe.in_seconds("15")  >= timeframe.in_seconds()
 [aPH, aNH, aPL, aNL, aT, aTr, aSd] = request.security(syminfo.tickerid, on1 ? "1" : timeframe.period, f_structPrev(stLen), lookahead = barmerge.lookahead_on)
 [bPH, bNH, bPL, bNL, bT, bTr, bSd] = request.security(syminfo.tickerid, on5 ? "5" : timeframe.period, f_structPrev(stLen), lookahead = barmerge.lookahead_on)
 [mPH, mNH, mPL, mNL, mT, mTr, mSd] = request.security(syminfo.tickerid, onF ? "15" : timeframe.period, f_structPrev(stLen), lookahead = barmerge.lookahead_on)
-[hPH, hNH, hPL, hNL, hT, hTr, hSd] = request.security(syminfo.tickerid, "60",  f_structPrev(stLen), lookahead = barmerge.lookahead_on)
-[qPH, qNH, qPL, qNL, qT, qTr, qSd] = request.security(syminfo.tickerid, "240", f_structPrev(stLen), lookahead = barmerge.lookahead_on)
 bool aNew = on1 and timeframe.change("1")
 bool bNew = on5 and timeframe.change("5")
 bool mNew = onF and timeframe.change("15")
-bool hNew = timeframe.change("60")
-bool qNew = timeframe.change("240")
-int  nTf  = (on1 ? 1 : 0) + (on5 ? 1 : 0) + (onF ? 1 : 0) + 2      // UT disponibles sur ce graphique
+int  nTf  = (on1 ? 1 : 0) + (on5 ? 1 : 0) + (onF ? 1 : 0)          // UT disponibles sur ce graphique
 
 type Pv
     float y
     int   side      // 1 sommet, -1 creux
     int   tag       // 1 HH / HL, -1 LH / LL
     int   t
-    int   tf        // 0 M1, 1 M5, 2 M15, 3 H1, 4 H4
+    int   tf        // 0 M1, 1 M5, 2 M15
 
 type Mk
     float y
@@ -160,12 +156,6 @@ if bNew
 if mNew
     f_addPivot(mPH, 1, mNH, mT, 2)
     f_addPivot(mPL, -1, mNL, mT, 2)
-if hNew
-    f_addPivot(hPH, 1, hNH, hT, 3)
-    f_addPivot(hPL, -1, hNL, hT, 3)
-if qNew
-    f_addPivot(qPH, 1, qNH, qT, 4)
-    f_addPivot(qPL, -1, qNL, qT, 4)
 
 // niveaux vivants : prolongés jusqu'à ce qu'une clôture les casse
 int xeT = time + stExt * timeframe.in_seconds() * 1000
@@ -180,17 +170,17 @@ for m in marks
             label.set_x(m.lb, xeT)
 
 // B. direction : type du dernier swing de chaque UT (HH / HL = haussière, LH / LL = baissière)
-int stUp  = (on1 and aTr == 1 ? 1 : 0) + (on5 and bTr == 1 ? 1 : 0) + (onF and mTr == 1 ? 1 : 0) + (hTr == 1 ? 1 : 0) + (qTr == 1 ? 1 : 0)
-int stDn  = (on1 and aTr == -1 ? 1 : 0) + (on5 and bTr == -1 ? 1 : 0) + (onF and mTr == -1 ? 1 : 0) + (hTr == -1 ? 1 : 0) + (qTr == -1 ? 1 : 0)
-int stAlign = stUp == nTf ? 1 : stDn == nTf ? -1 : 0
+int stUp  = (on1 and aTr == 1 ? 1 : 0) + (on5 and bTr == 1 ? 1 : 0) + (onF and mTr == 1 ? 1 : 0)
+int stDn  = (on1 and aTr == -1 ? 1 : 0) + (on5 and bTr == -1 ? 1 : 0) + (onF and mTr == -1 ? 1 : 0)
+int stAlign = nTf == 0 ? 0 : stUp == nTf ? 1 : stDn == nTf ? -1 : 0
 int stMaj   = stUp * 2 > nTf ? 1 : stDn * 2 > nTf ? -1 : 0
-var table stT = table.new(position.top_right, 2, 6, border_width = 1)
+var table stT = table.new(position.top_right, 2, 4, border_width = 1)
 f_cell(int r, string nm, int tr, int sd) =>
     color bg = color.new(chart.bg_color, 10)
     table.cell(stT, 0, r, nm, text_color = color.new(chart.fg_color, 30), bgcolor = bg, text_size = size.tiny, text_formatting = text.format_bold)
     table.cell(stT, 1, r, tr == 0 ? "—" : (tr == 1 ? "↑ " : "↓ ") + f_name(sd, tr), text_color = tr == 1 ? stUpC : tr == -1 ? stDnC : color.new(chart.fg_color, 40), bgcolor = bg, text_size = size.tiny, text_formatting = text.format_bold)
 if barstate.islast
-    table.clear(stT, 0, 0, 1, 5)
+    table.clear(stT, 0, 0, 1, 3)
     if stTab
         int r = 0
         if on1
@@ -202,10 +192,6 @@ if barstate.islast
         if onF
             f_cell(r, "M15", mTr, mSd)
             r += 1
-        f_cell(r, "H1", hTr, hSd)
-        r += 1
-        f_cell(r, "H4", qTr, qSd)
-        r += 1
         color bg = color.new(chart.bg_color, 0)
         string al = "×" + str.tostring(nTf)
         table.cell(stT, 0, r, "Alignée", text_color = chart.fg_color, bgcolor = bg, text_size = size.tiny, text_formatting = text.format_bold)
