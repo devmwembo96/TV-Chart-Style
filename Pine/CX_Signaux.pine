@@ -2,8 +2,9 @@
 // CX Signaux · CRT 4H + structure multi-UT + bougies de price action
 //   • CX Range Breaker (unité du graphique) : range, Breakout / Vol Break, Wick Rev.
 //   • CRT 4H : modèle C1 / C2 en H4 projeté (haut / bas de C1, 0,5, mèche C2), ✓ cible atteinte, ✗ mèche C2 cassée.
-//   • Structure M15 / H1 / H4 (graphique M1 à M15) :
-//       A. même niveau : un sommet / creux qui est un pivot de même type (HH, HL, LH, LL) sur les 3 UT → « HH ×3 »
+//   • Lignes de tendance automatiques (supports montants / résistances descendantes), prolongées un peu à droite.
+//   • Structure M1 / M5 / M15 / H1 / H4 (les UT plus petites que le graphique sont ignorées) :
+//       A. même niveau : un sommet / creux qui est un pivot de même type (HH, HL, LH, LL) sur plusieurs UT → « HH ×N »
 //          (« ×2 » plus discret quand 2 UT seulement sont d'accord) ; ligne jusqu'à ce qu'une clôture la casse.
 //       B. même direction : le dernier swing de chaque UT est HH / HL (haussière) ou LH / LL (baissière) ;
 //          petit tableau M15 / H1 / H4 et « Alignée ↑ / ↓ ».
@@ -14,16 +15,17 @@
 // Pivots confirmés, données d'UT supérieures lues sur bougies terminées : pas de repeinture.
 
 //@version=6
-indicator("CX Signaux", overlay = true, max_boxes_count = 200, max_labels_count = 500, max_lines_count = 300, max_bars_back = 600)
+indicator("CX Signaux", overlay = true, max_boxes_count = 200, max_labels_count = 500, max_lines_count = 300, max_bars_back = 1500)
 
 float atr = ta.atr(14)
 
 // ============================================================================
 // STRUCTURE MULTI-UT (M15 / H1 / H4)
 // ============================================================================
-string G_ST = "Structure M15 / H1 / H4"
-bool  stOn    = input.bool(true, "A. Niveaux alignés (×3)", group = G_ST)
-bool  st2On   = input.bool(true, "A. Afficher aussi ×2 (discret)", group = G_ST)
+string G_ST = "Structure M1 / M5 / M15 / H1 / H4"
+bool  stOn    = input.bool(true, "A. Niveaux alignés (même pivot sur plusieurs UT)", group = G_ST)
+int   stStrong = input.int(3, "A. Ligne forte à partir de ×", minval = 2, maxval = 5, group = G_ST)
+bool  st2On   = input.bool(true, "A. Afficher aussi les niveaux plus faibles (discret)", group = G_ST)
 bool  stTab   = input.bool(true, "B. Tableau de direction", group = G_ST)
 int   stLen   = input.int(5, "Pivot length (chaque UT)", minval = 2, maxval = 20, group = G_ST)
 float stTolM  = input.float(0.15, "Tolérance « même niveau » (× ATR 14 du graphique)", minval = 0.0, step = 0.05, group = G_ST)
@@ -64,19 +66,28 @@ f_structPrev(int len) =>
     [ph, nH, pl, nL, tp, tr, sd] = f_struct(len)
     [ph[1], nH[1], pl[1], nL[1], tp[1], tr[1], sd[1]]
 
-[mPH, mNH, mPL, mNL, mT, mTr, mSd] = request.security(syminfo.tickerid, "15",  f_structPrev(stLen), lookahead = barmerge.lookahead_on)
+// les UT plus petites que le graphique ne sont pas demandées (données intrabar) : elles sont ignorées
+bool on1 = timeframe.in_seconds("1")   >= timeframe.in_seconds()
+bool on5 = timeframe.in_seconds("5")   >= timeframe.in_seconds()
+bool onF = timeframe.in_seconds("15")  >= timeframe.in_seconds()
+[aPH, aNH, aPL, aNL, aT, aTr, aSd] = request.security(syminfo.tickerid, on1 ? "1" : timeframe.period, f_structPrev(stLen), lookahead = barmerge.lookahead_on)
+[bPH, bNH, bPL, bNL, bT, bTr, bSd] = request.security(syminfo.tickerid, on5 ? "5" : timeframe.period, f_structPrev(stLen), lookahead = barmerge.lookahead_on)
+[mPH, mNH, mPL, mNL, mT, mTr, mSd] = request.security(syminfo.tickerid, onF ? "15" : timeframe.period, f_structPrev(stLen), lookahead = barmerge.lookahead_on)
 [hPH, hNH, hPL, hNL, hT, hTr, hSd] = request.security(syminfo.tickerid, "60",  f_structPrev(stLen), lookahead = barmerge.lookahead_on)
 [qPH, qNH, qPL, qNL, qT, qTr, qSd] = request.security(syminfo.tickerid, "240", f_structPrev(stLen), lookahead = barmerge.lookahead_on)
-bool mNew = timeframe.change("15")
+bool aNew = on1 and timeframe.change("1")
+bool bNew = on5 and timeframe.change("5")
+bool mNew = onF and timeframe.change("15")
 bool hNew = timeframe.change("60")
 bool qNew = timeframe.change("240")
+int  nTf  = (on1 ? 1 : 0) + (on5 ? 1 : 0) + (onF ? 1 : 0) + 2      // UT disponibles sur ce graphique
 
 type Pv
     float y
     int   side      // 1 sommet, -1 creux
     int   tag       // 1 HH / HL, -1 LH / LL
     int   t
-    int   tf        // 0 M15, 1 H1, 2 H4
+    int   tf        // 0 M1, 1 M5, 2 M15, 3 H1, 4 H4
 
 type Mk
     float y
@@ -96,7 +107,7 @@ f_name(int side, int tag) =>
 
 f_style(Mk m) =>
     color c = m.tag == 1 ? stUpC : stDnC
-    bool strong = m.cnt >= 3
+    bool strong = m.cnt >= stStrong
     line.set_color(m.ln, color.new(c, strong ? 0 : 35))
     line.set_width(m.ln, strong ? stW3 : stW2)
     line.set_style(m.ln, line.style_solid)
@@ -106,24 +117,22 @@ f_style(Mk m) =>
 // nouveau pivot d'une UT : cherche le même pivot (même côté, même type, même prix, même moment) sur les autres UT
 f_addPivot(float y, int side, int tag, int t, int tf) =>
     if not na(y) and tag != 0
-        Pv p = Pv.new(y, side, tag, t, tf)
-        array.push(pvs, p)
-        if array.size(pvs) > 120
+        array.push(pvs, Pv.new(y, side, tag, t, tf))
+        if array.size(pvs) > 300
             array.shift(pvs)
         float tol = math.max(syminfo.mintick, stTolM * nz(atr))
-        bool  seen0 = tf == 0
-        bool  seen1 = tf == 1
-        bool  seen2 = tf == 2
-        int   tMax  = t
+        array<bool> seen = array.new<bool>(5, false)
+        array.set(seen, tf, true)
+        int tMax = t
         for q in pvs
             if q.side == side and q.tag == tag and q.tf != tf and math.abs(q.y - y) <= tol and math.abs(q.t - t) <= stWinH * 3600000
-                seen0 := seen0 or q.tf == 0
-                seen1 := seen1 or q.tf == 1
-                seen2 := seen2 or q.tf == 2
+                array.set(seen, q.tf, true)
                 tMax := math.max(tMax, q.t)
-        int cnt = (seen0 ? 1 : 0) + (seen1 ? 1 : 0) + (seen2 ? 1 : 0)
+        int cnt = 0
+        for s in seen
+            cnt += s ? 1 : 0
         if stOn and cnt >= 2
-            // même niveau déjà marqué : on monte son compte (×2 → ×3)
+            // même niveau déjà marqué : on monte son compte (×2 → ×3 …)
             bool found = false
             for m in marks
                 if m.live and m.side == side and math.abs(m.y - y) <= tol
@@ -131,7 +140,7 @@ f_addPivot(float y, int side, int tag, int t, int tf) =>
                     if cnt > m.cnt
                         m.cnt := cnt
                         f_style(m)
-            if not found and (cnt >= 3 or st2On)
+            if not found and (cnt >= stStrong or st2On)
                 line  ln = line.new(tMax, y, time, y, xloc = xloc.bar_time)
                 label lb = label.new(time, y, "", xloc = xloc.bar_time, style = label.style_label_left, color = color.new(color.black, 100), size = size.tiny, text_formatting = text.format_bold)
                 Mk m = Mk.new(y, side, tag, cnt, tMax, ln, lb, true)
@@ -142,15 +151,21 @@ f_addPivot(float y, int side, int tag, int t, int tf) =>
                     line.delete(o.ln)
                     label.delete(o.lb)
 
+if aNew
+    f_addPivot(aPH, 1, aNH, aT, 0)
+    f_addPivot(aPL, -1, aNL, aT, 0)
+if bNew
+    f_addPivot(bPH, 1, bNH, bT, 1)
+    f_addPivot(bPL, -1, bNL, bT, 1)
 if mNew
-    f_addPivot(mPH, 1, mNH, mT, 0)
-    f_addPivot(mPL, -1, mNL, mT, 0)
+    f_addPivot(mPH, 1, mNH, mT, 2)
+    f_addPivot(mPL, -1, mNL, mT, 2)
 if hNew
-    f_addPivot(hPH, 1, hNH, hT, 1)
-    f_addPivot(hPL, -1, hNL, hT, 1)
+    f_addPivot(hPH, 1, hNH, hT, 3)
+    f_addPivot(hPL, -1, hNL, hT, 3)
 if qNew
-    f_addPivot(qPH, 1, qNH, qT, 2)
-    f_addPivot(qPL, -1, qNL, qT, 2)
+    f_addPivot(qPH, 1, qNH, qT, 4)
+    f_addPivot(qPL, -1, qNL, qT, 4)
 
 // niveaux vivants : prolongés jusqu'à ce qu'une clôture les casse
 int xeT = time + stExt * timeframe.in_seconds() * 1000
@@ -165,22 +180,36 @@ for m in marks
             label.set_x(m.lb, xeT)
 
 // B. direction : type du dernier swing de chaque UT (HH / HL = haussière, LH / LL = baissière)
-int stAlign = mTr == 1 and hTr == 1 and qTr == 1 ? 1 : mTr == -1 and hTr == -1 and qTr == -1 ? -1 : 0
-int stMaj   = (mTr + hTr + qTr) >= 2 ? 1 : (mTr + hTr + qTr) <= -2 ? -1 : 0
-var table stT = table.new(position.top_right, 2, 4, border_width = 1)
+int stUp  = (on1 and aTr == 1 ? 1 : 0) + (on5 and bTr == 1 ? 1 : 0) + (onF and mTr == 1 ? 1 : 0) + (hTr == 1 ? 1 : 0) + (qTr == 1 ? 1 : 0)
+int stDn  = (on1 and aTr == -1 ? 1 : 0) + (on5 and bTr == -1 ? 1 : 0) + (onF and mTr == -1 ? 1 : 0) + (hTr == -1 ? 1 : 0) + (qTr == -1 ? 1 : 0)
+int stAlign = stUp == nTf ? 1 : stDn == nTf ? -1 : 0
+int stMaj   = stUp * 2 > nTf ? 1 : stDn * 2 > nTf ? -1 : 0
+var table stT = table.new(position.top_right, 2, 6, border_width = 1)
 f_cell(int r, string nm, int tr, int sd) =>
     color bg = color.new(chart.bg_color, 10)
     table.cell(stT, 0, r, nm, text_color = color.new(chart.fg_color, 30), bgcolor = bg, text_size = size.tiny, text_formatting = text.format_bold)
     table.cell(stT, 1, r, tr == 0 ? "—" : (tr == 1 ? "↑ " : "↓ ") + f_name(sd, tr), text_color = tr == 1 ? stUpC : tr == -1 ? stDnC : color.new(chart.fg_color, 40), bgcolor = bg, text_size = size.tiny, text_formatting = text.format_bold)
 if barstate.islast
-    table.clear(stT, 0, 0, 1, 3)
+    table.clear(stT, 0, 0, 1, 5)
     if stTab
-        f_cell(0, "M15", mTr, mSd)
-        f_cell(1, "H1", hTr, hSd)
-        f_cell(2, "H4", qTr, qSd)
+        int r = 0
+        if on1
+            f_cell(r, "M1", aTr, aSd)
+            r += 1
+        if on5
+            f_cell(r, "M5", bTr, bSd)
+            r += 1
+        if onF
+            f_cell(r, "M15", mTr, mSd)
+            r += 1
+        f_cell(r, "H1", hTr, hSd)
+        r += 1
+        f_cell(r, "H4", qTr, qSd)
+        r += 1
         color bg = color.new(chart.bg_color, 0)
-        table.cell(stT, 0, 3, "Alignée", text_color = chart.fg_color, bgcolor = bg, text_size = size.tiny, text_formatting = text.format_bold)
-        table.cell(stT, 1, 3, stAlign == 1 ? "↑ ×3" : stAlign == -1 ? "↓ ×3" : "non", text_color = stAlign == 1 ? stUpC : stAlign == -1 ? stDnC : color.new(chart.fg_color, 40), bgcolor = bg, text_size = size.tiny, text_formatting = text.format_bold)
+        string al = "×" + str.tostring(nTf)
+        table.cell(stT, 0, r, "Alignée", text_color = chart.fg_color, bgcolor = bg, text_size = size.tiny, text_formatting = text.format_bold)
+        table.cell(stT, 1, r, stAlign == 1 ? "↑ " + al : stAlign == -1 ? "↓ " + al : "non", text_color = stAlign == 1 ? stUpC : stAlign == -1 ? stDnC : color.new(chart.fg_color, 40), bgcolor = bg, text_size = size.tiny, text_formatting = text.format_bold)
 
 
 // ----------------------------------------------------------------------------
@@ -374,6 +403,206 @@ if rbOn and rbAct and not barstate.isconfirmed
     box.set_right(rbBox, bar_index)
     line.set_x2(rbMid, bar_index)
 
+
+// ============================================================================
+// LIGNES DE TENDANCE (support : creux montants ; résistance : sommets descendants)
+//   Ligne valide : aucune clôture au-delà depuis son premier point ; elle part de ce point et ne dépasse
+//   pas « Right extension » bougies à droite (elle ne traverse pas tout le graphique).
+//   Cassée = clôture au-delà → pointillés + « Break ».
+// ============================================================================
+// ============================================================================
+// RÉGLAGES
+// ============================================================================
+string G_TL = "Lignes de tendance"
+int   pvL    = input.int(10, "Pivot left (bars)", minval = 2, maxval = 50, group = G_TL)
+int   pvR    = input.int(5, "Pivot right / confirmation (bars)", minval = 1, maxval = 50, group = G_TL)
+int   look   = input.int(400, "Max line length (bars)", minval = 50, maxval = 1500, group = G_TL)
+float tolM   = input.float(0.10, "Close tolerance (× ATR 14)", minval = 0.0, step = 0.05, group = G_TL, tooltip = "Une clôture au-delà de la ligne de plus de cette marge invalide (ou casse) la ligne.")
+float wickM  = input.float(0.50, "Wick tolerance (× ATR 14)", minval = 0.0, step = 0.05, group = G_TL, tooltip = "Une mèche qui dépasse la ligne de plus de cette marge l'invalide avant sa création.")
+float touchM = input.float(0.15, "Touch zone (× ATR 14)", minval = 0.0, step = 0.05, group = G_TL)
+int   minT   = input.int(3, "Minimum touches", minval = 2, maxval = 6, group = G_TL, tooltip = "2 = dès deux points. 3 = la ligne n'apparaît qu'après un troisième contact (plus fiable, moins de lignes).")
+
+bool  tlOn    = input.bool(true, "Afficher les lignes de tendance", group = G_TL)
+bool  showSup = input.bool(true, "Supports (rising lows)", group = G_TL)
+bool  showRes = input.bool(true, "Resistances (falling highs)", group = G_TL)
+color supC    = input.color(#131722, "Support color", group = G_TL)
+color resC    = input.color(#131722, "Resistance color", group = G_TL)
+int   lw      = input.int(2, "Line width", minval = 1, maxval = 4, group = G_TL)
+int   maxLive = input.int(2, "Active lines per side", minval = 1, maxval = 10, group = G_TL)
+int   extR    = input.int(30, "Right extension (bars)", minval = 0, maxval = 400, group = G_TL)
+int   keepBr  = input.int(1, "Broken lines kept per side", minval = 0, maxval = 10, group = G_TL)
+bool  brLbl   = input.bool(true, "Break label", group = G_TL)
+bool  tLbl    = input.bool(false, "Touch count at line end", group = G_TL)
+
+// ============================================================================
+// MOTEUR
+// ============================================================================
+type TL
+    int   dir        // 1 support, -1 résistance
+    int   x1
+    float y1
+    float m          // pente (prix par bougie)
+    int   touches
+    line  ln
+    label lb
+
+var array<TL>    lives  = array.new<TL>()
+var array<TL>    brokes = array.new<TL>()
+var array<int>   plX = array.new<int>()
+var array<float> plY = array.new<float>()
+var array<int>   phX = array.new<int>()
+var array<float> phY = array.new<float>()
+
+float tlPL  = ta.pivotlow(low, pvL, pvR)
+float tlPH  = ta.pivothigh(high, pvL, pvR)
+bool  newSup = false
+bool  newRes = false
+bool  brSup  = false
+bool  brRes  = false
+
+f_y(TL t, int x) =>
+    t.y1 + t.m * (x - t.x1)
+
+// vérifie la ligne (x1, y1) → (x2, y2) sur toutes les bougies de x1 à maintenant ; renvoie [valide, contacts]
+f_check(int dir, int x1, float y1, int x2, float y2) =>
+    float m   = (y2 - y1) / (x2 - x1)
+    float tC  = tolM * atr
+    float tW  = wickM * atr
+    float tT  = touchM * atr
+    bool  ok  = true
+    int   cnt = 0
+    int   last = -100000
+    int   n = bar_index - x1
+    for i = 0 to n
+        float y  = y1 + m * (bar_index - i - x1)
+        float ex = dir == 1 ? low[i] : high[i]
+        float cl = close[i]
+        if dir == 1 ? (cl < y - tC or ex < y - tW) : (cl > y + tC or ex > y + tW)
+            ok := false
+            break
+        if math.abs(ex - y) <= tT and math.abs(i - last) > pvR
+            cnt += 1
+            last := i
+    [ok, m, cnt]
+
+f_style(int dir) =>
+    dir == 1 ? supC : resC
+
+f_lblTxt(TL t) =>
+    str.tostring(t.touches) + "×"
+
+// nouvelle ligne pour un pivot confirmé
+f_new(int dir, array<int> ax, array<float> ay, int x2, float y2) =>
+    bool made = false
+    int  n = array.size(ax)
+    if n > 0
+        for j = 0 to n - 1
+            int   x1 = array.get(ax, j)
+            float y1 = array.get(ay, j)
+            bool  slopeOk = dir == 1 ? y1 < y2 : y1 > y2
+            if bar_index - x1 <= look and x2 - x1 >= pvL and slopeOk
+                [ok, m, cnt] = f_check(dir, x1, y1, x2, y2)
+                if ok and cnt >= minT
+                    // même ancrage déjà tracé : remplacé par la ligne plus récente
+                    if array.size(lives) > 0
+                        for k = array.size(lives) - 1 to 0
+                            TL o = array.get(lives, k)
+                            if o.dir == dir and o.x1 == x1
+                                line.delete(o.ln)
+                                label.delete(o.lb)
+                                array.remove(lives, k)
+                    // limite de lignes actives par côté
+                    int cntSide = 0
+                    for o in lives
+                        if o.dir == dir
+                            cntSide += 1
+                    if cntSide >= maxLive
+                        for k = 0 to array.size(lives) - 1
+                            TL o = array.get(lives, k)
+                            if o.dir == dir
+                                line.delete(o.ln)
+                                label.delete(o.lb)
+                                array.remove(lives, k)
+                                break
+                    int xe = bar_index + extR
+                    line ln = line.new(x1, y1, xe, y1 + m * (xe - x1), color = f_style(dir), width = lw)
+                    TL t = TL.new(dir, x1, y1, m, cnt, ln, na)
+                    if tLbl
+                        t.lb := label.new(xe, f_y(t, xe), f_lblTxt(t), style = label.style_label_left, color = color.new(f_style(dir), 100), textcolor = f_style(dir), size = size.tiny, text_formatting = text.format_bold)
+                    array.push(lives, t)
+                    made := true
+                    break
+    made
+
+if barstate.isconfirmed
+    // 1. lignes actives : prolongation, contacts, cassure
+    if array.size(lives) > 0
+        for k = array.size(lives) - 1 to 0
+            TL t = array.get(lives, k)
+            float y = f_y(t, bar_index)
+            bool broken = t.dir == 1 ? close < y - tolM * atr : close > y + tolM * atr
+            if broken
+                color c = color.new(f_style(t.dir), 55)
+                line.set_xy2(t.ln, bar_index, y)
+                line.set_style(t.ln, line.style_dashed)
+                line.set_color(t.ln, c)
+                label.delete(t.lb)
+                t.lb := brLbl ? label.new(bar_index, y, "Break", style = t.dir == 1 ? label.style_label_upper_left : label.style_label_lower_left, color = color.new(c, 100), textcolor = c, size = size.tiny, text_formatting = text.format_bold) : na
+                array.remove(lives, k)
+                array.push(brokes, t)
+                if t.dir == 1
+                    brSup := true
+                else
+                    brRes := true
+            else
+                int xe = bar_index + extR
+                line.set_xy2(t.ln, xe, f_y(t, xe))
+                float ex = t.dir == 1 ? low : high
+                if math.abs(ex - y) <= touchM * atr and math.abs((t.dir == 1 ? low[1] : high[1]) - f_y(t, bar_index - 1)) > touchM * atr
+                    t.touches += 1
+                if not na(t.lb)
+                    label.set_xy(t.lb, xe, f_y(t, xe))
+                    label.set_text(t.lb, f_lblTxt(t))
+    // lignes cassées conservées : les plus anciennes disparaissent
+    for d in array.from(1, -1)
+        int c = 0
+        for t in brokes
+            if t.dir == d
+                c += 1
+        while c > keepBr
+            for k = 0 to array.size(brokes) - 1
+                TL t = array.get(brokes, k)
+                if t.dir == d
+                    line.delete(t.ln)
+                    label.delete(t.lb)
+                    array.remove(brokes, k)
+                    break
+            c -= 1
+
+    // 2. nouveaux pivots → nouvelles lignes, puis mémorisation du pivot
+    if not na(tlPL)
+        int x = bar_index - pvR
+        if showSup and tlOn
+            newSup := f_new(1, plX, plY, x, tlPL)
+        array.push(plX, x)
+        array.push(plY, tlPL)
+        if array.size(plX) > 40
+            array.shift(plX)
+            array.shift(plY)
+    if not na(tlPH)
+        int x = bar_index - pvR
+        if showRes and tlOn
+            newRes := f_new(-1, phX, phY, x, tlPH)
+        array.push(phX, x)
+        array.push(phY, tlPH)
+        if array.size(phX) > 40
+            array.shift(phX)
+            array.shift(phY)
+
+// ============================================================================
+alertcondition(brSup, "Ligne de support cassée", "CX Signaux : ligne de tendance support cassée sur {{ticker}} ({{interval}})")
+alertcondition(brRes, "Ligne de résistance cassée", "CX Signaux : ligne de tendance résistance cassée sur {{ticker}} ({{interval}})")
+
 // ============================================================================
 // BOUGIES DE PRICE ACTION (couleur de la bougie)
 // ============================================================================
@@ -383,7 +612,7 @@ bool   paPin   = input.bool(true, "Pin bar", group = G_PA)
 bool   paEng   = input.bool(true, "Englobante", group = G_PA)
 bool   paIb    = input.bool(true, "Sortie d'inside bar (boîte de la bougie mère)", group = G_PA)
 bool   paLvl   = input.bool(true, "1. Seulement sur un niveau (structure ×2 / ×3, CRT 4H, PDH / PDL)", group = G_PA)
-string paDir   = input.string("Alignée ×3", "2. Sens de la structure", options = ["Alignée ×3", "Majorité 2 / 3", "Off"], group = G_PA)
+string paDir   = input.string("Alignée", "2. Sens de la structure", options = ["Alignée", "Majorité", "Off"], group = G_PA)
 float  paWick  = input.float(0.66, "3. Pin bar : mèche ≥ part de la bougie", minval = 0.5, maxval = 0.95, step = 0.01, group = G_PA)
 float  paBody  = input.float(0.5, "3. Englobante : corps ≥ × ATR 14", minval = 0.0, step = 0.05, group = G_PA)
 float  paRng   = input.float(0.5, "3. Pin bar : taille ≥ × ATR 14", minval = 0.0, step = 0.05, group = G_PA)
@@ -412,7 +641,7 @@ f_touch(float lo, float hi) =>
     t
 
 f_dirOk(int d) =>
-    paDir == "Off" ? true : paDir == "Alignée ×3" ? stAlign == d : stMaj == d
+    paDir == "Off" ? true : paDir == "Alignée" ? stAlign == d : stMaj == d
 
 float paR  = high - low
 float paUp = high - math.max(open, close)
