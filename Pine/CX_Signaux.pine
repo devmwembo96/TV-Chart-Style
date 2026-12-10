@@ -1,444 +1,178 @@
-//@version=5
-// CX Signaux : les signaux du robot CX_Surveillance_EA 1.11 retenus (fusion de CX Signaux OR et CX Signaux SP500).
-//   • NY Range SELL (M5) · Cassure PDH / PDL (M15, cible 2 R) · ORB A / B / C (graphique M1)
-//   • CX Range Breaker (unité du graphique)
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// CX Signaux · CRT 4H + structure multi-UT + bougies de price action
 //   • CRT 4H : modèle C1 / C2 en H4 projeté (haut / bas de C1, 0,5, mèche C2), ✓ cible atteinte, ✗ mèche C2 cassée.
-// Dessin épuré : zone rouge = risque (entrée → SL), zone verte = objectif (entrée → TP).
-// Sans TP fixe (sortie dynamique), la zone d'issue est dessinée à la sortie (verte si gain, grise si perte).
-// Survole l'étiquette pour voir l'entrée, le SL et le TP. Les heures sont celles de New York.
-// Différences avec le robot : stops vérifiés sur les bougies de la stratégie (pas en M1), pas de filtre de spread,
-// et les prix de TradingView ne sont pas ceux de FundedNext / Upcomers.
-indicator("CX Signaux", overlay = true, max_boxes_count = 500, max_labels_count = 500, max_lines_count = 100, max_bars_back = 600)
+//   • Structure M15 / H1 / H4 (graphique M1 à M15) :
+//       A. même niveau : un sommet / creux qui est un pivot de même type (HH, HL, LH, LL) sur les 3 UT → « HH ×3 »
+//          (« ×2 » plus discret quand 2 UT seulement sont d'accord) ; ligne jusqu'à ce qu'une clôture la casse.
+//       B. même direction : chaque UT est haussière (dernier sommet HH + dernier creux HL) ou baissière (LH + LL) ;
+//          petit tableau M15 / H1 / H4 et « Alignée ↑ / ↓ ».
+//   • Bougies (pin bar, englobante, sortie d'inside bar) colorées seulement si :
+//       1. la bougie touche un niveau (structure ×2 / ×3, CRT 4H, PDH / PDL) ;
+//       2. elle va dans le sens de la structure alignée ;
+//       3. elle passe un seuil de qualité (mèche ≥ 2/3, corps ≥ 0,5 ATR…).
+// Pivots confirmés, données d'UT supérieures lues sur bougies terminées : pas de repeinture.
 
-int keep = input.int(15, "Trades gardés par stratégie", minval = 1, maxval = 60, group = "Affichage")
+//@version=6
+indicator("CX Signaux", overlay = true, max_boxes_count = 200, max_labels_count = 500, max_lines_count = 300, max_bars_back = 600)
 
-type Trd
-    int   dir
-    float en
-    float sl
-    float tp
-    box   bR
-    box   bW
+float atr = ta.atr(14)
+
+// ============================================================================
+// STRUCTURE MULTI-UT (M15 / H1 / H4)
+// ============================================================================
+string G_ST = "Structure M15 / H1 / H4"
+bool  stOn    = input.bool(true, "A. Niveaux alignés (×3)", group = G_ST)
+bool  st2On   = input.bool(true, "A. Afficher aussi ×2 (discret)", group = G_ST)
+bool  stTab   = input.bool(true, "B. Tableau de direction", group = G_ST)
+int   stLen   = input.int(5, "Pivot length (chaque UT)", minval = 2, maxval = 20, group = G_ST)
+float stTolM  = input.float(0.15, "Tolérance « même niveau » (× ATR 14 du graphique)", minval = 0.0, step = 0.05, group = G_ST)
+int   stWinH  = input.int(8, "Écart de temps maximal entre les pivots (heures)", minval = 1, maxval = 48, group = G_ST)
+int   stExt   = input.int(10, "Prolongement à droite (bougies)", minval = 0, maxval = 100, group = G_ST)
+color stUpC   = input.color(#089981, "HH / HL", group = G_ST)
+color stDnC   = input.color(#F23645, "LH / LL", group = G_ST)
+
+// pivots d'une UT : prix, type (1 = HH / HL, -1 = LH / LL, 0 = premier pivot) et heure ; tendance de l'UT
+f_struct(int len) =>
+    float ph = ta.pivothigh(high, len, len)
+    float pl = ta.pivotlow(low, len, len)
+    var float lastH = na
+    var float lastL = na
+    var int   tagH  = 0
+    var int   tagL  = 0
+    int nH = 0
+    int nL = 0
+    if not na(ph)
+        nH := na(lastH) ? 0 : ph > lastH ? 1 : -1
+        tagH := nH
+        lastH := ph
+    if not na(pl)
+        nL := na(lastL) ? 0 : pl > lastL ? 1 : -1
+        tagL := nL
+        lastL := pl
+    int trend = tagH == 1 and tagL == 1 ? 1 : tagH == -1 and tagL == -1 ? -1 : 0
+    [ph, nH, pl, nL, time[len], trend]
+
+// même calcul, valeurs de la bougie précédente (terminée) de l'UT
+f_structPrev(int len) =>
+    [ph, nH, pl, nL, tp, tr] = f_struct(len)
+    [ph[1], nH[1], pl[1], nL[1], tp[1], tr[1]]
+
+[mPH, mNH, mPL, mNL, mT, mTr] = request.security(syminfo.tickerid, "15",  f_structPrev(stLen), lookahead = barmerge.lookahead_on)
+[hPH, hNH, hPL, hNL, hT, hTr] = request.security(syminfo.tickerid, "60",  f_structPrev(stLen), lookahead = barmerge.lookahead_on)
+[qPH, qNH, qPL, qNL, qT, qTr] = request.security(syminfo.tickerid, "240", f_structPrev(stLen), lookahead = barmerge.lookahead_on)
+bool mNew = timeframe.change("15")
+bool hNew = timeframe.change("60")
+bool qNew = timeframe.change("240")
+
+type Pv
+    float y
+    int   side      // 1 sommet, -1 creux
+    int   tag       // 1 HH / HL, -1 LH / LL
+    int   t
+    int   tf        // 0 M15, 1 H1, 2 H4
+
+type Mk
+    float y
+    int   side
+    int   tag
+    int   cnt
+    int   t
+    line  ln
     label lb
     bool  live
 
-f_open(array<Trd> a, string nm, color c, int dir, float en, float sl, float tp, int t) =>
-    box br = box.new(t, math.max(en, sl), t, math.min(en, sl), xloc = xloc.bar_time, border_color = color.new(#F23645, 55), bgcolor = color.new(#F23645, 85))
-    box bw = na(tp) ? na : box.new(t, math.max(en, tp), t, math.min(en, tp), xloc = xloc.bar_time, border_color = color.new(#089981, 55), bgcolor = color.new(#089981, 85))
-    string tip = nm + (dir == 1 ? " ACHAT" : " VENTE") + "\nEntrée " + str.tostring(en, format.mintick) + "\nSL " + str.tostring(sl, format.mintick) + (na(tp) ? "\nTP : sortie dynamique" : "\nTP " + str.tostring(tp, format.mintick))
-    label lb = label.new(t, en, nm + (dir == 1 ? " ▲" : " ▼"), xloc = xloc.bar_time, style = label.style_label_right, color = c, textcolor = color.white, size = size.tiny, tooltip = tip)
-    array.push(a, Trd.new(dir, en, sl, tp, br, bw, lb, true))
-    if array.size(a) > keep
-        Trd o = array.shift(a)
-        box.delete(o.bR)
-        box.delete(o.bW)
-        label.delete(o.lb)
+var array<Pv> pvs   = array.new<Pv>()
+var array<Mk> marks = array.new<Mk>()
 
-f_close(array<Trd> a, int t, float xp, float r) =>
-    if array.size(a) > 0
-        Trd o = array.get(a, array.size(a) - 1)
-        if o.live
-            o.live := false
-            box.set_right(o.bR, t)
-            if na(o.tp)
-                o.bW := box.new(box.get_left(o.bR), math.max(o.en, xp), t, math.min(o.en, xp), xloc = xloc.bar_time, border_color = color.new(r > 0 ? #089981 : #787B86, 55), bgcolor = color.new(r > 0 ? #089981 : #787B86, 85))
-            else
-                box.set_right(o.bW, t)
-            label.set_text(o.lb, label.get_text(o.lb) + " " + str.tostring(r, "+0.0;-0.0") + "R")
+f_name(int side, int tag) =>
+    side == 1 ? (tag == 1 ? "HH" : "LH") : (tag == 1 ? "HL" : "LL")
 
-f_extend(array<Trd> a) =>
-    if array.size(a) > 0
-        Trd o = array.get(a, array.size(a) - 1)
-        if o.live
-            box.set_right(o.bR, time)
-            if not na(o.tp)
-                box.set_right(o.bW, time)
+f_style(Mk m) =>
+    color c = m.tag == 1 ? stUpC : stDnC
+    bool strong = m.cnt >= 3
+    line.set_color(m.ln, color.new(c, strong ? 0 : 55))
+    line.set_width(m.ln, strong ? 2 : 1)
+    line.set_style(m.ln, strong ? line.style_solid : line.style_dotted)
+    label.set_text(m.lb, f_name(m.side, m.tag) + " ×" + str.tostring(m.cnt))
+    label.set_textcolor(m.lb, color.new(c, strong ? 0 : 40))
 
-// événements renvoyés par chaque stratégie : bt = repère de la bougie, od = sens ouvert, oe / os / ot = entrée / SL / TP,
-// otm = heure d'entrée, cf = fermeture, cx = prix de sortie, cr = résultat en R, ctm = heure de sortie
-f_proc(array<Trd> a, string nm, color c, bool show, int bt, int od, float oe, float os, float ot, int otm, bool cf, float cx, float cr, int ctm) =>
-    bool chg = ta.change(bt) != 0
-    if show and chg
-        if cf
-            f_close(a, ctm, cx, cr)
-        if od != 0
-            f_open(a, nm, c, od, oe, os, ot, otm)
-    if show
-        f_extend(a)
+// nouveau pivot d'une UT : cherche le même pivot (même côté, même type, même prix, même moment) sur les autres UT
+f_addPivot(float y, int side, int tag, int t, int tf) =>
+    if not na(y) and tag != 0
+        Pv p = Pv.new(y, side, tag, t, tf)
+        array.push(pvs, p)
+        if array.size(pvs) > 120
+            array.shift(pvs)
+        float tol = math.max(syminfo.mintick, stTolM * nz(atr))
+        bool  seen0 = tf == 0
+        bool  seen1 = tf == 1
+        bool  seen2 = tf == 2
+        int   tMax  = t
+        for q in pvs
+            if q.side == side and q.tag == tag and q.tf != tf and math.abs(q.y - y) <= tol and math.abs(q.t - t) <= stWinH * 3600000
+                seen0 := seen0 or q.tf == 0
+                seen1 := seen1 or q.tf == 1
+                seen2 := seen2 or q.tf == 2
+                tMax := math.max(tMax, q.t)
+        int cnt = (seen0 ? 1 : 0) + (seen1 ? 1 : 0) + (seen2 ? 1 : 0)
+        if stOn and cnt >= 2
+            // même niveau déjà marqué : on monte son compte (×2 → ×3)
+            bool found = false
+            for m in marks
+                if m.live and m.side == side and math.abs(m.y - y) <= tol
+                    found := true
+                    if cnt > m.cnt
+                        m.cnt := cnt
+                        f_style(m)
+            if not found and (cnt >= 3 or st2On)
+                line  ln = line.new(tMax, y, time, y, xloc = xloc.bar_time)
+                label lb = label.new(tMax, y, "", xloc = xloc.bar_time, style = side == 1 ? label.style_label_down : label.style_label_up, color = color.new(color.black, 100), size = size.small)
+                Mk m = Mk.new(y, side, tag, cnt, tMax, ln, lb, true)
+                f_style(m)
+                array.push(marks, m)
+                if array.size(marks) > 40
+                    Mk o = array.shift(marks)
+                    line.delete(o.ln)
+                    label.delete(o.lb)
 
-// ----------------------------------------------------------------------------
-// NY Range SELL (M5) : range 17:00–21:00 NY, vente à la 1re clôture M5 sous le bas du range,
-// SL = entrée + 2 ATR 50 (M5), TP = 3 R, sortie après 48 bougies M5. Une seule vente par range.
-// ----------------------------------------------------------------------------
-f_nr() =>
-    float atr = ta.atr(50)
-    int  mn  = hour(time, "America/New_York") * 60 + minute(time, "America/New_York")
-    bool inR = mn >= 1020 and mn < 1260
-    var float rh = na
-    var float rl = na
-    var bool armed = false
-    if inR and not inR[1]
-        rh := high
-        rl := low
-        armed := false
-    else if inR
-        rh := math.max(rh, high)
-        rl := math.min(rl, low)
-    if not inR and inR[1]
-        armed := true
-    var int   pos = 0
-    var float en  = na
-    var float sl  = na
-    var float tp  = na
-    var int   eb  = 0
-    int   oDir = 0
-    float oEn  = na
-    float oSl  = na
-    float oTp  = na
-    bool  cl   = false
-    float xp   = na
-    float rr   = na
-    if pos != 0
-        bool hs = high >= sl
-        bool ht = low <= tp
-        if hs or ht or bar_index - eb >= 48
-            xp := hs ? sl : ht ? tp : close
-            rr := (en - xp) / (sl - en)
-            cl := true
-            pos := 0
-    if pos == 0 and armed and not na(rl) and close < rl and close[1] >= rl and atr > 0
-        pos := -1
-        en := close
-        sl := close + 2 * atr
-        tp := close - 6 * atr
-        eb := bar_index
-        armed := false
-        oDir := -1
-        oEn := en
-        oSl := sl
-        oTp := tp
-    [time[1], oDir[1], oEn[1], oSl[1], oTp[1], time_close[1], cl[1], xp[1], rr[1], time_close[1]]
+if mNew
+    f_addPivot(mPH, 1, mNH, mT, 0)
+    f_addPivot(mPL, -1, mNL, mT, 0)
+if hNew
+    f_addPivot(hPH, 1, hNH, hT, 1)
+    f_addPivot(hPL, -1, hNL, hT, 1)
+if qNew
+    f_addPivot(qPH, 1, qNH, qT, 2)
+    f_addPivot(qPL, -1, qNL, qT, 2)
 
-// ----------------------------------------------------------------------------
-// Cassure PDH / PDL (étude 108, M15) : jour de bourse 18:00 → 18:00 NY.
-// 1re clôture M15 au-dessus du plus haut d'hier = achat (au-dessous du plus bas = vente), une par côté et par jour.
-// Filtre : achat seulement au-dessus du DO 18 h et du WO (vente : au-dessous des deux).
-// SL = 1 ATR 14 (M15), TP = cible en R, sortie au plus tard après 48 bougies (12 h).
-// ----------------------------------------------------------------------------
-f_pdh(float tgtR, bool filt) =>
-    float atr = ta.atr(14)
-    int   dk  = dayofmonth(time + 6 * 3600000, "America/New_York")
-    int   wk  = weekofyear(time + 6 * 3600000, "America/New_York")
-    bool  nd  = dk != dk[1]
-    bool  nw  = wk != wk[1]
-    var float dO = na
-    var float wO = na
-    var float cH = na
-    var float cL = na
-    var float pH = na
-    var float pL = na
-    var bool  hT = false
-    var bool  lT = false
-    if nd
-        pH := cH
-        pL := cL
-        cH := high
-        cL := low
-        dO := open
-        hT := false
-        lT := false
-        if nw or na(wO)
-            wO := open
-    else
-        cH := math.max(cH, high)
-        cL := math.min(cL, low)
-    var int   pos = 0
-    var float en  = na
-    var float sl  = na
-    var float tp  = na
-    var int   eb  = 0
-    int   oDir = 0
-    float oEn  = na
-    float oSl  = na
-    float oTp  = na
-    bool  cl   = false
-    float xp   = na
-    float rr   = na
-    if pos != 0
-        bool hs = pos == 1 ? low <= sl : high >= sl
-        bool ht = pos == 1 ? high >= tp : low <= tp
-        if hs or ht or bar_index - eb >= 48
-            xp := hs ? sl : ht ? tp : close
-            rr := (xp - en) * pos / math.abs(en - sl)
-            cl := true
-            pos := 0
-    int d = 0
-    if not na(pH) and not na(pL)
-        if not hT and close > pH
-            hT := true
-            d := 1
-        else if not lT and close < pL
-            lT := true
-            d := -1
-    if d == 1 and filt and not (close > dO and close > wO)
-        d := 0
-    if d == -1 and filt and not (close < dO and close < wO)
-        d := 0
-    if d != 0 and pos == 0 and atr > 0
-        pos := d
-        en := close
-        sl := close - d * atr
-        tp := close + d * tgtR * atr
-        eb := bar_index
-        oDir := d
-        oEn := en
-        oSl := sl
-        oTp := tp
-    [time[1], oDir[1], oEn[1], oSl[1], oTp[1], time_close[1], cl[1], xp[1], rr[1], time_close[1], pH[1], pL[1]]
-
-// ----------------------------------------------------------------------------
-// ORB (graphique M1) : range de 9:30 NY sur n minutes, 1re clôture M1 au-delà avant 12:00 NY.
-// SL = milieu du range, pas de TP : sortie à la clôture de 15:55 NY. La 1re cassure du jour est consommée, prise ou non.
-//   A : range 5 min, RSI 14 M5 ≥ 60 (achat) / ≤ 40 (vente)
-//   B : range 15 min, hauteur < 0,8 × moyenne des 20 derniers ranges de 15 min
-//   C : range 15 min, RSI 14 M5 > 50 (achat) / < 50 (vente)
-// ----------------------------------------------------------------------------
-float rsiCur  = request.security(syminfo.tickerid, "5", ta.rsi(close, 14), lookahead = barmerge.lookahead_on)
-float rsiPrev = request.security(syminfo.tickerid, "5", ta.rsi(close, 14)[1], lookahead = barmerge.lookahead_on)
-float rsi5    = (minute(time) + 1) % 5 == 0 ? rsiCur : rsiPrev     // dernière bougie M5 fermée à la clôture de la minute
-
-f_orb(int fam, int n) =>
-    int  mn     = hour(time, "America/New_York") * 60 + minute(time, "America/New_York")
-    int  dNy    = dayofmonth(time, "America/New_York")
-    bool newDay = dNy != dNy[1]
-    int  dow    = dayofweek(time, "America/New_York")
-    var float hh = na
-    var float ll = na
-    var int   cnt = 0
-    var bool  fixed = false
-    var bool  valid = false
-    var bool  done  = false
-    var bool  rOk   = false
-    var array<float> hist = array.new<float>()
-    var int   pos = 0
-    var float en  = na
-    var float sl  = na
-    int   oDir = 0
-    float oEn  = na
-    float oSl  = na
-    bool  cl   = false
-    float xp   = na
-    float rr   = na
-    // sortie : changement de jour (à l'ouverture), SL, ou clôture de 15:55
-    if pos != 0 and newDay
-        xp := open
-        rr := (xp - en) * pos / math.abs(en - sl)
-        cl := true
-        pos := 0
-    if pos != 0
-        bool hs = pos == 1 ? low <= sl : high >= sl
-        if hs or mn >= 955
-            xp := hs ? sl : close
-            rr := (xp - en) * pos / math.abs(en - sl)
-            cl := true
-            pos := 0
-    if newDay
-        hh := na
-        ll := na
-        cnt := 0
-        fixed := false
-        valid := false
-        done := false
-        rOk := false
-    if mn >= 570 and mn < 570 + n
-        hh := na(hh) ? high : math.max(hh, high)
-        ll := na(ll) ? low : math.min(ll, low)
-        cnt += 1
-    if not fixed and mn >= 570 + n
-        fixed := true
-        valid := cnt >= 0.8 * n and not na(hh) and hh > ll
-        if fam == 5 and valid
-            rOk := array.size(hist) >= 20 and (hh - ll) / array.avg(hist) < 0.8
-            array.push(hist, hh - ll)
-            if array.size(hist) > 20
-                array.shift(hist)
-    if fixed and valid and not done and mn < 720 and dow != dayofweek.saturday and dow != dayofweek.sunday
-        int s = close > hh ? 1 : close < ll ? -1 : 0
-        if s != 0
-            done := true
-            bool ok = fam == 3 ? (s == 1 ? rsi5 >= 60 : rsi5 <= 40) : fam == 2 ? (s == 1 ? rsi5 > 50 : rsi5 < 50) : rOk
-            float mid = (hh + ll) / 2
-            if ok and pos == 0 and (close - mid) * s > 0
-                pos := s
-                en := close
-                sl := mid
-                oDir := s
-                oEn := close
-                oSl := mid
-    [time, oDir, oEn, oSl, float(na), time_close, cl, xp, rr, time_close]
-
-// ----------------------------------------------------------------------------
-// Signaux affichés
-// ----------------------------------------------------------------------------
-bool  swNr  = input.bool(true, "NY Range SELL (M5)", group = "Signaux")
-bool  swPdh = input.bool(true, "Cassure PDH / PDL (M15)", group = "Signaux")
-float pdhR  = input.float(2.0, "Cassure PDH / PDL : cible en R", minval = 0.5, step = 0.5, group = "Signaux")
-bool  pdhF  = input.bool(true, "Cassure PDH / PDL : seulement dans le sens du DO 18 h et du WO", group = "Signaux")
-bool  pdhLv = input.bool(true, "Afficher les lignes PDH / PDL", group = "Signaux")
-bool  swA   = input.bool(true, "ORB A : RSI fort, range 5 min", group = "Signaux")
-bool  swB   = input.bool(true, "ORB B : range étroit, 15 min (20 jours d'historique M1 nécessaires)", group = "Signaux")
-bool  swC   = input.bool(true, "ORB C : RSI > 50, range 15 min", group = "Signaux")
-
-[n_bt, n_od, n_oe, n_os, n_ot, n_otm, n_cf, n_cx, n_cr, n_ctm] = request.security(syminfo.tickerid, "5", f_nr(), lookahead = barmerge.lookahead_on)
-var array<Trd> n_arr = array.new<Trd>()
-f_proc(n_arr, "NR SELL", #B22833, swNr, n_bt, n_od, n_oe, n_os, n_ot, n_otm, n_cf, n_cx, n_cr, n_ctm)
-
-[h_bt, h_od, h_oe, h_os, h_ot, h_otm, h_cf, h_cx, h_cr, h_ctm, h_ph, h_pl] = request.security(syminfo.tickerid, "15", f_pdh(pdhR, pdhF), lookahead = barmerge.lookahead_on)
-var array<Trd> h_arr = array.new<Trd>()
-f_proc(h_arr, "PDH/PDL", #FF9800, swPdh, h_bt, h_od, h_oe, h_os, h_ot, h_otm, h_cf, h_cx, h_cr, h_ctm)
-plot(pdhLv ? h_ph : na, "PDH", color = color.new(#787B86, 30), style = plot.style_steplinebr)
-plot(pdhLv ? h_pl : na, "PDL", color = color.new(#787B86, 30), style = plot.style_steplinebr)
-
-[a_bt, a_od, a_oe, a_os, a_ot, a_otm, a_cf, a_cx, a_cr, a_ctm] = f_orb(3, 5)
-var array<Trd> a_arr = array.new<Trd>()
-f_proc(a_arr, "ORB A", #FFB74D, swA, a_bt, a_od, a_oe, a_os, a_ot, a_otm, a_cf, a_cx, a_cr, a_ctm)
-
-[b_bt, b_od, b_oe, b_os, b_ot, b_otm, b_cf, b_cx, b_cr, b_ctm] = f_orb(5, 15)
-var array<Trd> b_arr = array.new<Trd>()
-f_proc(b_arr, "ORB B", #00897B, swB, b_bt, b_od, b_oe, b_os, b_ot, b_otm, b_cf, b_cx, b_cr, b_ctm)
-
-[c_bt, c_od, c_oe, c_os, c_ot, c_otm, c_cf, c_cx, c_cr, c_ctm] = f_orb(2, 15)
-var array<Trd> c_arr = array.new<Trd>()
-f_proc(c_arr, "ORB C", #2962FF, swC, c_bt, c_od, c_oe, c_os, c_ot, c_otm, c_cf, c_cx, c_cr, c_ctm)
-
-if barstate.islast and timeframe.in_seconds() > 60 and (swA or swB or swC)
-    label.new(bar_index, high, "ORB : passe le graphique en M1 (NY Range et PDH / PDL : M5 ou moins)", color = color.orange, textcolor = color.black, size = size.small)
-
-// ----------------------------------------------------------------------------
-// CX Range Breaker (traduction de CX_RangeBreaker.mq5 1.01, sur l'unité du graphique)
-// Range : plus haut - plus bas des N bougies < ATR × seuil, sans chevaucher le range précédent.
-// Breakout : clôture au-delà du bord + tampon × ATR (Vol Break si volume > k × moyenne 20).
-// Wick Rev : mèche hors de la boîte, clôture dedans, confirmée par la bougie suivante (objectif : le milieu).
-// Poussée sans élan : la boîte s'élargit ; au-delà de seuil × élargissement maximal × ATR, le range est dissous.
-// ----------------------------------------------------------------------------
-string rbG    = "CX Range Breaker"
-bool   rbOn   = input.bool(true, "Afficher CX Range Breaker", group = rbG)
-string rbPre  = input.string("Normal", "Préréglage", options = ["Tight", "Normal", "Swing", "Options"], group = rbG)
-float  rbExp  = input.float(1.75, "Élargissement maximal", minval = 1.0, group = rbG)
-float  rbWick = input.float(0.5, "Mèche de rejet minimale (part de la bougie)", minval = 0.0, maxval = 1.0, group = rbG)
-bool   rbVolF = input.bool(false, "Cassures seulement avec pic de volume", group = rbG)
-float  rbVolM = input.float(1.7, "Pic de volume : × moyenne 20", minval = 0.1, group = rbG)
-bool   rbShB  = input.bool(true, "Afficher Breakout / Vol Break", group = rbG)
-bool   rbShW  = input.bool(true, "Afficher Wick Rev", group = rbG)
-int    rbKeep = input.int(20, "Boîtes gardées", minval = 1, maxval = 90, group = rbG)
-
-int   rbLen = rbPre == "Tight" ? 12 : rbPre == "Swing" ? 30 : rbPre == "Options" ? 50 : 20
-int   rbAL  = rbPre == "Tight" ? 30 : rbPre == "Normal" ? 50 : 100
-float rbThr = rbPre == "Tight" ? 2.0 : rbPre == "Swing" ? 3.5 : rbPre == "Options" ? 4.5 : 2.5
-float rbBuf = rbPre == "Tight" ? 0.10 : rbPre == "Swing" ? 0.25 : rbPre == "Options" ? 0.30 : 0.15
-
-float rbAtr = ta.atr(rbAL)
-float rbHH  = ta.highest(high, rbLen)
-float rbLL  = ta.lowest(low, rbLen)
-float rbVa  = ta.sma(volume, 20)[1]
-
-var bool  rbAct = false
-var float rbTop = na
-var float rbBot = na
-var int   rbEnd = -1
-var int   rbPU  = -1
-var int   rbPD  = -1
-var box   rbBox = na
-var line  rbMid = na
-var array<box>   rbBoxes = array.new<box>()
-var array<line>  rbMids  = array.new<line>()
-var array<label> rbLbls  = array.new<label>()
-
-f_rbLabel(int d, string txt, int transp) =>
-    label l = label.new(bar_index, d == 1 ? low : high, txt + (d == 1 ? " ▲" : " ▼"), style = d == 1 ? label.style_label_up : label.style_label_down, color = color.new(d == 1 ? #089981 : #F23645, transp), textcolor = color.white, size = size.tiny)
-    array.push(rbLbls, l)
-    if array.size(rbLbls) > 3 * rbKeep
-        label.delete(array.shift(rbLbls))
-
-if rbOn and barstate.isconfirmed and not na(rbAtr) and bar_index >= 1
-    if not rbAct
-        if bar_index >= rbLen - 1 and bar_index - rbLen + 1 > rbEnd and rbHH - rbLL < rbAtr * rbThr
-            rbAct := true
-            rbTop := rbHH
-            rbBot := rbLL
-            rbPU := -1
-            rbPD := -1
-            rbBox := box.new(bar_index - rbLen + 1, rbHH, bar_index, rbLL, border_color = color.new(#2962FF, 40), bgcolor = color.new(#2962FF, 88))
-            rbMid := line.new(bar_index - rbLen + 1, (rbHH + rbLL) / 2, bar_index, (rbHH + rbLL) / 2, color = #787B86, style = line.style_dashed)
-            array.push(rbBoxes, rbBox)
-            array.push(rbMids, rbMid)
-            if array.size(rbBoxes) > rbKeep
-                box.delete(array.shift(rbBoxes))
-                line.delete(array.shift(rbMids))
-    else
-        float rbB = rbAtr * rbBuf
-        int   brk = close > rbTop + rbB ? 1 : close < rbBot - rbB ? -1 : 0
-        if brk != 0
-            bool vs = rbVa > 0 and volume > rbVa * rbVolM
-            if rbShB and (not rbVolF or vs)
-                f_rbLabel(brk, vs ? "Vol Break" : "Breakout", 0)
-            color bc = brk == 1 ? #089981 : #F23645
-            box.set_right(rbBox, bar_index)
-            box.set_bgcolor(rbBox, color.new(bc, 88))
-            box.set_border_color(rbBox, color.new(bc, 40))
-            line.set_x2(rbMid, bar_index)
-            rbAct := false
-            rbEnd := bar_index
-            rbPU := -1
-            rbPD := -1
+// niveaux vivants : prolongés jusqu'à ce qu'une clôture les casse
+int xeT = time + stExt * timeframe.in_seconds() * 1000
+for m in marks
+    if m.live
+        if barstate.isconfirmed and (m.side == 1 ? close > m.y : close < m.y)
+            m.live := false
+            line.set_x2(m.ln, time)
         else
-            float nT = rbTop
-            float nB = rbBot
-            if rbPU == bar_index - 1
-                if close < open and close < close[1]
-                    if rbShW
-                        f_rbLabel(-1, "Wick Rev", 30)
-                else
-                    nT := math.max(nT, high[1])
-            if rbPD == bar_index - 1
-                if close > open and close > close[1]
-                    if rbShW
-                        f_rbLabel(1, "Wick Rev", 30)
-                else
-                    nB := math.min(nB, low[1])
-            rbPU := -1
-            rbPD := -1
-            bool  upP = high > rbTop
-            bool  dnP = low < rbBot
-            float rng = high - low
-            if upP
-                if not dnP and close <= rbTop and rng > 0 and high - math.max(open, close) >= rbWick * rng
-                    rbPU := bar_index
-                else
-                    nT := math.max(nT, high)
-            if dnP
-                if not upP and close >= rbBot and rng > 0 and math.min(open, close) - low >= rbWick * rng
-                    rbPD := bar_index
-                else
-                    nB := math.min(nB, low)
-            if nT - nB > rbAtr * rbThr * rbExp
-                box.set_right(rbBox, bar_index)
-                line.set_x2(rbMid, bar_index)
-                rbAct := false
-                rbEnd := bar_index
-                rbPU := -1
-                rbPD := -1
-            else
-                rbTop := nT
-                rbBot := nB
-                box.set_top(rbBox, nT)
-                box.set_bottom(rbBox, nB)
-                box.set_right(rbBox, bar_index)
-                line.set_xy1(rbMid, line.get_x1(rbMid), (nT + nB) / 2)
-                line.set_xy2(rbMid, bar_index, (nT + nB) / 2)
-if rbOn and rbAct and not barstate.isconfirmed
-    box.set_right(rbBox, bar_index)
-    line.set_x2(rbMid, bar_index)
+            line.set_x2(m.ln, xeT)
+
+// B. direction : chaque UT haussière (HH + HL), baissière (LH + LL) ou neutre
+int stAlign = mTr == 1 and hTr == 1 and qTr == 1 ? 1 : mTr == -1 and hTr == -1 and qTr == -1 ? -1 : 0
+int stMaj   = (mTr + hTr + qTr) >= 2 ? 1 : (mTr + hTr + qTr) <= -2 ? -1 : 0
+var table stT = table.new(position.top_right, 2, 4, border_width = 1)
+f_cell(int r, string nm, int tr) =>
+    color bg = color.new(chart.bg_color, 10)
+    table.cell(stT, 0, r, nm, text_color = color.new(chart.fg_color, 30), bgcolor = bg, text_size = size.small)
+    table.cell(stT, 1, r, tr == 1 ? "↑" : tr == -1 ? "↓" : "—", text_color = tr == 1 ? stUpC : tr == -1 ? stDnC : color.new(chart.fg_color, 40), bgcolor = bg, text_size = size.small)
+if barstate.islast
+    table.clear(stT, 0, 0, 1, 3)
+    if stTab
+        f_cell(0, "M15", mTr)
+        f_cell(1, "H1", hTr)
+        f_cell(2, "H4", qTr)
+        color bg = color.new(chart.bg_color, 0)
+        table.cell(stT, 0, 3, "Alignée", text_color = chart.fg_color, bgcolor = bg, text_size = size.small, text_formatting = text.format_bold)
+        table.cell(stT, 1, 3, stAlign == 1 ? "↑ ×3" : stAlign == -1 ? "↓ ×3" : "non", text_color = stAlign == 1 ? stUpC : stAlign == -1 ? stDnC : color.new(chart.fg_color, 40), bgcolor = bg, text_size = size.small, text_formatting = text.format_bold)
+
 
 // ----------------------------------------------------------------------------
 // CRT 4H : C1 = avant-dernière bougie H4 terminée, C2 = dernière bougie H4 terminée (pas de repeinture).
@@ -503,3 +237,83 @@ for o in c4s
             o.live := false
             label.set_text(o.lb, label.get_text(o.lb) + (hitT ? " ✓" : " ✗"))
 alertcondition(c4Dir != 0, "CRT 4H", "CX Signaux : nouvelle CRT 4H sur {{ticker}}")
+
+// ============================================================================
+// BOUGIES DE PRICE ACTION (couleur de la bougie)
+// ============================================================================
+string G_PA = "Bougies (price action)"
+bool   paOn    = input.bool(true, "Colorer les bougies de signal", group = G_PA)
+bool   paPin   = input.bool(true, "Pin bar", group = G_PA)
+bool   paEng   = input.bool(true, "Englobante", group = G_PA)
+bool   paIb    = input.bool(true, "Sortie d'inside bar (boîte de la bougie mère)", group = G_PA)
+bool   paLvl   = input.bool(true, "1. Seulement sur un niveau (structure ×2 / ×3, CRT 4H, PDH / PDL)", group = G_PA)
+string paDir   = input.string("Alignée ×3", "2. Sens de la structure", options = ["Alignée ×3", "Majorité 2 / 3", "Off"], group = G_PA)
+float  paWick  = input.float(0.66, "3. Pin bar : mèche ≥ part de la bougie", minval = 0.5, maxval = 0.95, step = 0.01, group = G_PA)
+float  paBody  = input.float(0.5, "3. Englobante : corps ≥ × ATR 14", minval = 0.0, step = 0.05, group = G_PA)
+float  paRng   = input.float(0.5, "3. Pin bar : taille ≥ × ATR 14", minval = 0.0, step = 0.05, group = G_PA)
+float  paTolM  = input.float(0.1, "Tolérance de contact du niveau (× ATR 14)", minval = 0.0, step = 0.05, group = G_PA)
+int    paIbMax = input.int(10, "Inside bar : sortie attendue au plus (bougies)", minval = 1, maxval = 50, group = G_PA)
+color  paBullC = input.color(#00E6A8, "Haussière", group = G_PA)
+color  paBearC = input.color(#FF3B69, "Baissière", group = G_PA)
+
+[pdH, pdL] = request.security(syminfo.tickerid, "D", [high[1], low[1]], lookahead = barmerge.lookahead_on)
+
+// la zone [lo, hi] touche-t-elle un niveau vivant ?
+f_touch(float lo, float hi) =>
+    float tol = paTolM * nz(atr)
+    bool t = false
+    for m in marks
+        if m.live and lo <= m.y + tol and hi >= m.y - tol
+            t := true
+    for o in c4s
+        if o.live
+            for y in array.from(o.h1, o.l1, (o.h1 + o.l1) / 2, o.x2)
+                if lo <= y + tol and hi >= y - tol
+                    t := true
+    for y in array.from(pdH, pdL)
+        if not na(y) and lo <= y + tol and hi >= y - tol
+            t := true
+    t
+
+f_dirOk(int d) =>
+    paDir == "Off" ? true : paDir == "Alignée ×3" ? stAlign == d : stMaj == d
+
+float paR  = high - low
+float paUp = high - math.max(open, close)
+float paDn = math.min(open, close) - low
+float paBd = math.abs(close - open)
+bool pinBull = paPin and paR > 0 and paR >= paRng * atr and paDn >= paWick * paR
+bool pinBear = paPin and paR > 0 and paR >= paRng * atr and paUp >= paWick * paR
+bool engBull = paEng and close > open and close[1] < open[1] and close >= open[1] and open <= close[1] and paBd >= paBody * atr
+bool engBear = paEng and close < open and close[1] > open[1] and close <= open[1] and open >= close[1] and paBd >= paBody * atr
+
+// inside bar : boîte de la bougie mère, signal à la clôture qui en sort
+var float ibH = na
+var float ibL = na
+var int   ibB = na
+var box   ibBox = na
+bool ibBull = false
+bool ibBear = false
+if paIb and barstate.isconfirmed
+    if not na(ibH)
+        if close > ibH or close < ibL
+            ibBull := close > ibH
+            ibBear := close < ibL
+            box.set_right(ibBox, bar_index)
+            ibH := na
+        else if bar_index - ibB > paIbMax
+            box.delete(ibBox)
+            ibH := na
+        else
+            box.set_right(ibBox, bar_index)
+    if na(ibH) and not ibBull and not ibBear and high < high[1] and low > low[1]
+        ibH := high[1]
+        ibL := low[1]
+        ibB := bar_index
+        ibBox := box.new(bar_index - 1, ibH, bar_index, ibL, border_color = color.new(chart.fg_color, 70), bgcolor = color.new(chart.fg_color, 92))
+
+bool sigBull = paOn and barstate.isconfirmed and (pinBull or engBull or ibBull) and f_dirOk(1) and (not paLvl or f_touch(ibBull ? math.min(low, nz(ibL[1], low)) : low, high))
+bool sigBear = paOn and barstate.isconfirmed and (pinBear or engBear or ibBear) and f_dirOk(-1) and (not paLvl or f_touch(low, ibBear ? math.max(high, nz(ibH[1], high)) : high))
+barcolor(sigBull ? paBullC : sigBear ? paBearC : na, title = "Bougie de signal")
+alertcondition(sigBull, "Bougie haussière sur niveau", "CX Signaux : bougie haussière (pin bar / englobante / inside bar) sur niveau, structure alignée, {{ticker}} ({{interval}})")
+alertcondition(sigBear, "Bougie baissière sur niveau", "CX Signaux : bougie baissière (pin bar / englobante / inside bar) sur niveau, structure alignée, {{ticker}} ({{interval}})")

@@ -38,7 +38,7 @@ Indicateurs TradingView réécrits en MQL5, avec le même calcul et le même ren
 | `Pine/CX_Groupe2.pine` | TradingView : groupe 2 (reproductions Milana Trades) — biais D/W, CRT, CRT multi-UT + SSMT + CISD, bougies HTF, True Opens + première FVG, cycles Quarterly Theory, AMD Phases + signaux BUY / SELL / SL / TP |
 | `Pine/CX_Combo.pine` | TradingView : combinaison choisie (sans signal) — SMT +SMT / −SMT, PSP / PCP, tableau biais D / W / H4 (+1 UT) avec raison + corrélation, CRT du graphique, CRT multi-UT H1 / H4 / D1 avec 0,5, SSMT, Round Number Levels (section QuantAlgo, CC BY-NC-SA 4.0) |
 | `Pine/CX_Structure.pine` | TradingView : niveaux clés PDH / PDL, PWH / PWL, PMH / PML, ouvertures jour / semaine / année, liquidité au repos BSL / SSL notée par le volume, Sweep ✓, profil de jambe, Fibonacci auto + zone OTE avec confluence, volume profile (POC, VAH / VAL) |
-| `Pine/CX_Signaux.pine` | TradingView : signaux CX_Surveillance_EA retenus — NY Range SELL, Cassure PDH / PDL, ORB A / B / C — + CX Range Breaker + CRT 4H |
+| `Pine/CX_Signaux.pine` | TradingView : CRT 4H + structure M15 / H1 / H4 (niveaux alignés ×3 / ×2, tableau de direction) + bougies de price action colorées (pin bar, englobante, sortie d'inside bar) sur niveau et dans le sens de la structure |
 | `Pine/CX_Pressure.pine` | TradingView (Pine v6, panneau) : pression achat / vente, Fast / Core / Strong / Established Trend, Long / Short Covered, Pressure Cross, Pre Signals, jauge de force, tableau |
 
 ## Installation
