@@ -1,13 +1,14 @@
 // This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
 // CX Structure · niveaux clés + liquidité BSL / SSL + volume profile + Fibonacci
-//   • Niveaux clés : PDH / PDL, PWH / PWL, PMH / PML, ouverture du jour, de la semaine et de l'année, 50 % des bougies M15 et H1.
+//   • Niveaux clés : PDH / PDL, PWH / PWL, PMH / PML, ouverture du jour, de la semaine et de l'année.
 //   • Liquidité au repos BSL / SSL notée par le volume (● / ●● / ●●●), Sweep ✓ confirmé par le volume,
 //     profil de volume de la jambe en cours (dernier pivot → maintenant).
 //   • Fibonacci automatique sur la dernière jambe, zone OTE 0,62 – 0,79, confluence avec niveaux clés / BSL / SSL / POC.
-//   • Volume profile : jour, semaine ou N dernières bougies ; POC, zone de valeur (VAH / VAL).
+//   • Volume profile : jour, semaine ou N dernières bougies ; POC, zone de valeur (VAH / VAL) ;
+//     profil de la journée précédente (J-1) avec POC / VAH / VAL J-1.
 
 //@version=6
-indicator("CX Structure", shorttitle = "CX Struct", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 200, max_bars_back = 2000)
+indicator("CX Structure", shorttitle = "CX Struct", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 200, max_bars_back = 5000)
 
 float atr = ta.atr(14)
 
@@ -28,10 +29,6 @@ bool   kWO    = input.bool(true, "Week open", group = G_K)
 color  kWOc   = input.color(#00BCD4, "Week open color", group = G_K)
 bool   kYO    = input.bool(true, "Year open", group = G_K)
 color  kYOc   = input.color(#E91E63, "Year open color", group = G_K)
-bool   k15    = input.bool(true, "50% M15 candle", group = G_K, tooltip = "Milieu (50 %) de la dernière bougie M15 terminée. Visible sous le M15.")
-color  k15c   = input.color(#FF7043, "50% M15 color", group = G_K)
-bool   k1h    = input.bool(true, "50% H1 candle", group = G_K, tooltip = "Milieu (50 %) de la dernière bougie H1 terminée. Visible sous le H1.")
-color  k1hc   = input.color(#26A69A, "50% H1 color", group = G_K)
 string kStyIn = input.string("Dashed", "Line style", options = ["Solid", "Dashed", "Dotted"], group = G_K)
 int    kExt   = input.int(15, "Right extension (bars)", minval = 0, maxval = 300, group = G_K)
 bool   kPrice = input.bool(true, "Price in labels", group = G_K)
@@ -43,9 +40,6 @@ string kSty   = kStyIn == "Solid" ? line.style_solid : kStyIn == "Dotted" ? line
 [wH, wL, wT, wO] = request.security(syminfo.tickerid, "W", [high[1], low[1], time, open], lookahead = barmerge.lookahead_on)
 [mH, mL, mT]     = request.security(syminfo.tickerid, "M", [high[1], low[1], time], lookahead = barmerge.lookahead_on)
 [yT, yO]         = request.security(syminfo.tickerid, "12M", [time, open], lookahead = barmerge.lookahead_on)
-// 50 % de la dernière bougie M15 terminée (pas de repeinture)
-[q15M, q15T]     = request.security(syminfo.tickerid, "15", [(high[1] + low[1]) / 2, time[1]], lookahead = barmerge.lookahead_on)
-[q1hM, q1hT]     = request.security(syminfo.tickerid, "60", [(high[1] + low[1]) / 2, time[1]], lookahead = barmerge.lookahead_on)
 
 var array<line>  kLines = array.new<line>()
 var array<label> kLbls  = array.new<label>()
@@ -89,10 +83,6 @@ if barstate.islast
             f_kl(wT, wO, "Week open", kWOc, xr)
         if kYO
             f_kl(yT, yO, "Year open", kYOc, xr)
-        if k15 and timeframe.in_seconds() < 900
-            f_kl(q15T, q15M, "50% M15", k15c, xr)
-        if k1h and timeframe.in_seconds() < 3600
-            f_kl(q1hT, q1hM, "50% H1", k1hc, xr)
         // étiquettes : niveaux à moins de « Label merge » l'un de l'autre → une seule étiquette « PDL / Week open »
         int n = array.size(kY)
         if n > 0
@@ -328,19 +318,64 @@ color  vpVaC   = input.color(#2962FF, "Value area", group = G_V)
 color  vpPocC  = input.color(#FF9800, "POC", group = G_V)
 int    vpTr    = input.int(70, "Transparency", minval = 0, maxval = 100, group = G_V)
 bool   vpLines = input.bool(true, "POC / VAH / VAL lines", group = G_V)
+bool   vpPrev  = input.bool(true, "Previous day profile (J-1)", group = G_V, tooltip = "Profil de la journée précédente, tracé sur ses propres bougies, avec POC / VAH / VAL J-1 prolongés jusqu'au prix.")
+int    vpPrevW = input.int(60, "J-1 : max width (bars)", minval = 5, maxval = 300, group = G_V)
+color  vpPrevC = input.color(#9C27B0, "J-1 : profile", group = G_V)
+color  vpPrevPocC = input.color(#E91E63, "J-1 : POC", group = G_V)
 
 bool vpIntra = timeframe.in_seconds() < (vpPer == "Week" ? 604800 : 86400)
 bool vpNew = vpPer == "Day" ? timeframe.change("D") : vpPer == "Week" ? timeframe.change("W") : false
 var int vpStart = 0
 if vpNew
     vpStart := bar_index
+// journée en cours et journée précédente (pour le profil J-1)
+var int vpDay0 = na
+var int vpDay1 = na
+if timeframe.change("D")
+    vpDay1 := vpDay0
+    vpDay0 := bar_index
+
+// profil des bougies entre les décalages i0 (la plus récente) et i1 (la plus ancienne) :
+// [bas, hauteur d'une ligne, volume par ligne, POC, haut et bas de la zone de valeur (indices de ligne)]
+f_vpCalc(int i0, int i1, int rows) =>
+    float hi = high[i0]
+    float lo = low[i0]
+    for i = i0 to i1
+        hi := math.max(hi, high[i])
+        lo := math.min(lo, low[i])
+    float rs = (hi - lo) / rows
+    array<float> rv = array.new<float>(rows, 0.0)
+    int poc = 0
+    int up  = 0
+    int dn  = 0
+    if rs > 0
+        for i = i0 to i1
+            int a = math.max(0, math.min(rows - 1, int(math.floor((low[i] - lo) / rs))))
+            int b = math.max(0, math.min(rows - 1, int(math.floor((high[i] - lo) / rs))))
+            float share = nz(volume[i]) / (b - a + 1)
+            for r = a to b
+                array.set(rv, r, array.get(rv, r) + share)
+        poc := array.indexof(rv, array.max(rv))
+        float acc = array.get(rv, poc)
+        up := poc
+        dn := poc
+        while acc < array.sum(rv) * vpVa / 100.0 and (up < rows - 1 or dn > 0)
+            float vu = up < rows - 1 ? array.get(rv, up + 1) : -1.0
+            float vd = dn > 0 ? array.get(rv, dn - 1) : -1.0
+            if vu >= vd
+                up += 1
+                acc += vu
+            else
+                dn -= 1
+                acc += vd
+    [lo, rs, rv, poc, up, dn]
 var float vpPocY = na
 var array<box>   vpBoxes = array.new<box>()
 var array<line>  vpLns   = array.new<line>()
 var array<label> vpLbs   = array.new<label>()
 
 f_vpLine(int x1, int x2, float y, string nm, color c) =>
-    array.push(vpLns, line.new(x1, y, x2, y, color = c, style = nm == "POC" ? line.style_solid : line.style_dashed))
+    array.push(vpLns, line.new(x1, y, x2, y, color = c, style = str.startswith(nm, "POC") ? line.style_solid : line.style_dashed))
     array.push(vpLbs, label.new(x2, y, nm + "  " + str.tostring(y, format.mintick), style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = size.tiny))
 
 if barstate.islast
@@ -407,6 +442,24 @@ if barstate.islast
                 f_vpLine(xS, xe, lo + (poc + 0.5) * rs, "POC", vpPocC)
                 f_vpLine(xS, xe, lo + (up + 1) * rs, "VAH", vpVaC)
                 f_vpLine(xS, xe, lo + dn * rs, "VAL", vpVaC)
+    // profil de la journée précédente (J-1) : sur ses bougies, POC / VAH / VAL prolongés jusqu'au prix
+    if vpPrev and timeframe.in_seconds() < 86400 and not na(vpDay1) and not na(vpDay0)
+        int i0 = bar_index - vpDay0 + 1                 // dernière bougie de J-1
+        int i1 = math.min(bar_index - vpDay1, 4900)     // première bougie de J-1
+        if i1 >= i0 and i0 >= 1
+            [plo, prs, prv, ppoc, pup, pdn] = f_vpCalc(i0, i1, vpRows)
+            float pmax = array.max(prv)
+            if prs > 0 and pmax > 0
+                int px0 = bar_index - i1
+                for r = 0 to vpRows - 1
+                    int w = int(math.round(array.get(prv, r) / pmax * vpPrevW))
+                    if w > 0
+                        color c = r == ppoc ? vpPrevPocC : vpPrevC
+                        array.push(vpBoxes, box.new(px0, plo + (r + 1) * prs, px0 + w, plo + r * prs, border_color = color.new(c, 100), bgcolor = color.new(c, r >= pdn and r <= pup ? vpTr : math.min(95, vpTr + 15))))
+                int pxe = bar_index + 5
+                f_vpLine(px0, pxe, plo + (ppoc + 0.5) * prs, "POC J-1", vpPrevPocC)
+                f_vpLine(px0, pxe, plo + (pup + 1) * prs, "VAH J-1", vpPrevC)
+                f_vpLine(px0, pxe, plo + pdn * prs, "VAL J-1", vpPrevC)
 
 // ============================================================================
 // FIBONACCI AUTOMATIQUE + ZONE OTE + CONFLUENCE
