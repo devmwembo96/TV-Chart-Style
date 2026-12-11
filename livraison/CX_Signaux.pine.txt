@@ -7,6 +7,7 @@
 //          ligne jusqu'à ce qu'une clôture la casse.
 //       B. même direction : le dernier swing de chaque UT est HH / HL (haussière) ou LH / LL (baissière) ;
 //          petit tableau M15 / H1 et « Alignée ↑ / ↓ ».
+//   • BOS M15 / H1 dans le tableau ; Liquidity Grab (SFP) + Rejection Blocks (RJB) ; EMA 20 / 50 / 100 / 200.
 //   • Bougies (pin bar, englobante, sortie d'inside bar) colorées seulement si :
 //       1. la bougie touche un niveau (structure ×2, CRT 4H / Daily, PDH / PDL) ;
 //       2. elle va dans le sens de la structure alignée ;
@@ -14,7 +15,7 @@
 // Pivots confirmés, données d'UT supérieures lues sur bougies terminées : pas de repeinture.
 
 //@version=6
-indicator("CX Signaux", overlay = true, max_boxes_count = 200, max_labels_count = 500, max_lines_count = 300, max_bars_back = 1500)
+indicator("CX Signaux", overlay = true, max_boxes_count = 500, max_labels_count = 500, max_lines_count = 500, max_bars_back = 1500)
 
 float atr = ta.atr(14)
 
@@ -32,6 +33,7 @@ color stUpC   = input.color(#089981, "HH / HL", group = G_ST)
 color stDnC   = input.color(#F23645, "LH / LL", group = G_ST)
 int   stW3    = input.int(1, "Épaisseur ×3", minval = 1, maxval = 6, group = G_ST)
 int   stW2    = input.int(1, "Épaisseur ×2", minval = 1, maxval = 6, group = G_ST)
+string stTz    = input.string("UTC+2", "Fuseau horaire du tableau (BOS)", group = G_ST)
 
 // pivots d'une UT : prix, type (1 = HH / HL, -1 = LH / LL, 0 = premier pivot) et heure ; tendance de l'UT
 f_struct(int len) =>
@@ -71,6 +73,43 @@ bool on5 = timeframe.in_seconds("60")  >= timeframe.in_seconds()     // H1
 bool aNew = on1 and timeframe.change("15")
 bool bNew = on5 and timeframe.change("60")
 int  nTf  = (on1 ? 1 : 0) + (on5 ? 1 : 0)                          // UT disponibles sur ce graphique
+
+// cassure de structure (BOS) : clôture de l'UT au-delà du dernier pivot confirmé, sans attendre un nouveau pivot
+f_bos(int len) =>
+    float ph = ta.pivothigh(high, len, len)
+    float pl = ta.pivotlow(low, len, len)
+    var float refH = na
+    var float refL = na
+    var float brkH = na
+    var float brkL = na
+    var int   bDir = 0
+    var float bLvl = na
+    var int   bT   = na
+    var int   pvT  = na
+    if not na(ph)
+        refH := ph
+        pvT  := time[len]
+    if not na(pl)
+        refL := pl
+        pvT  := time[len]
+    if not na(refH) and close > refH and (na(brkH) or refH != brkH)
+        brkH := refH
+        bDir := 1
+        bLvl := refH
+        bT   := time
+    else if not na(refL) and close < refL and (na(brkL) or refL != brkL)
+        brkL := refL
+        bDir := -1
+        bLvl := refL
+        bT   := time
+    [bDir, bLvl, bT, pvT]
+
+f_bosPrev(int len) =>
+    [d, lv, t, pt] = f_bos(len)
+    [d[1], lv[1], t[1], pt[1]]
+
+[aBos, aBosL, aBosT, aPvT] = request.security(syminfo.tickerid, on1 ? "15" : timeframe.period, f_bosPrev(stLen), lookahead = barmerge.lookahead_on)
+[bBos, bBosL, bBosT, bPvT] = request.security(syminfo.tickerid, on5 ? "60" : timeframe.period, f_bosPrev(stLen), lookahead = barmerge.lookahead_on)
 
 type Pv
     float y
@@ -165,13 +204,19 @@ int stUp  = (on1 and aTr == 1 ? 1 : 0) + (on5 and bTr == 1 ? 1 : 0)
 int stDn  = (on1 and aTr == -1 ? 1 : 0) + (on5 and bTr == -1 ? 1 : 0)
 int stAlign = nTf == 0 ? 0 : stUp == nTf ? 1 : stDn == nTf ? -1 : 0
 int stMaj   = stUp * 2 > nTf ? 1 : stDn * 2 > nTf ? -1 : 0
-var table stT = table.new(position.top_right, 2, 4, border_width = 1)
+var table stT = table.new(position.top_right, 2, 6, border_width = 1)
 f_cell(int r, string nm, int tr, int sd) =>
     color bg = color.new(chart.bg_color, 10)
     table.cell(stT, 0, r, nm, text_color = color.new(chart.fg_color, 30), bgcolor = bg, text_size = size.tiny, text_formatting = text.format_bold)
     table.cell(stT, 1, r, tr == 0 ? "—" : (tr == 1 ? "↑ " : "↓ ") + f_name(sd, tr), text_color = tr == 1 ? stUpC : tr == -1 ? stDnC : color.new(chart.fg_color, 40), bgcolor = bg, text_size = size.tiny, text_formatting = text.format_bold)
+f_bosCell(int r, string nm, int d, float lv, int t, int pt) =>
+    color bg = color.new(chart.bg_color, 10)
+    string tx = d == 0 ? "—" : (d == 1 ? "↑ " : "↓ ") + str.tostring(lv, format.mintick) + " · " + str.format_time(t, "HH:mm", stTz)
+    tx += na(pt) ? "" : "  (pivot " + str.format_time(pt, "HH:mm", stTz) + ")"
+    table.cell(stT, 0, r, nm, text_color = color.new(chart.fg_color, 30), bgcolor = bg, text_size = size.tiny, text_formatting = text.format_bold)
+    table.cell(stT, 1, r, tx, text_color = d == 1 ? stUpC : d == -1 ? stDnC : color.new(chart.fg_color, 40), bgcolor = bg, text_size = size.tiny, text_formatting = text.format_bold)
 if barstate.islast
-    table.clear(stT, 0, 0, 1, 3)
+    table.clear(stT, 0, 0, 1, 5)
     if stTab
         int r = 0
         if on1
@@ -179,6 +224,12 @@ if barstate.islast
             r += 1
         if on5
             f_cell(r, "H1", bTr, bSd)
+            r += 1
+        if on1
+            f_bosCell(r, "BOS M15", aBos, aBosL, aBosT, aPvT)
+            r += 1
+        if on5
+            f_bosCell(r, "BOS H1", bBos, bBosL, bBosT, bPvT)
             r += 1
         color bg = color.new(chart.bg_color, 0)
         string al = "×" + str.tostring(nTf)
@@ -522,3 +573,234 @@ if not na(ibDone)
 barcolor(sigBull ? paBullC : sigBear ? paBearC : na, title = "Bougie de signal")
 alertcondition(sigBull, "Bougie haussière sur niveau", "CX Signaux : bougie haussière (pin bar / englobante / inside bar) sur niveau, structure alignée, {{ticker}} ({{interval}})")
 alertcondition(sigBear, "Bougie baissière sur niveau", "CX Signaux : bougie baissière (pin bar / englobante / inside bar) sur niveau, structure alignée, {{ticker}} ({{interval}})")
+
+// ═══════════════════════════════════════════════════════════════════════════
+// MODULE · LIQUIDITY GRAB (SFP) + REJECTION BLOCKS (RJB)
+// Reproduction libre d'après les notes publiques de Milana Trades
+// (code d'origine protégé). Sans FVG, sans BOS/MSS.
+// Tout est calculé sur bougie clôturée : pas de repaint.
+// ═══════════════════════════════════════════════════════════════════════════
+grpLG  = "Liquidity Grab (SFP)"
+grpRJB = "Rejection Blocks (RJB)"
+
+lgOn       = input.bool(true,  "Afficher les SFP",                         group = grpLG)
+lgLen      = input.int(5,      "Swings (longueur des pivots)", minval = 1,  group = grpLG)
+lgShowLbl  = input.bool(true,  "Étiquette SFP",                            group = grpLG)
+lgShowLine = input.bool(true,  "Ligne de balayage",                        group = grpLG)
+lgShowWick = input.bool(true,  "Surligner la mèche",                       group = grpLG)
+lgHist     = input.bool(false, "Garder les SFP invalidés",                 group = grpLG)
+lgBullCol  = input.color(color.new(#089981, 0), "Haussier : ligne / étiquette", group = grpLG, inline = "lgb")
+lgBullWick = input.color(color.new(#089981, 50), "mèche",                      group = grpLG, inline = "lgb")
+lgBearCol  = input.color(color.new(#F23645, 0), "Baissier : ligne / étiquette", group = grpLG, inline = "lgs")
+lgBearWick = input.color(color.new(#F23645, 50), "mèche",                      group = grpLG, inline = "lgs")
+lgMax      = input.int(20, "Nombre max de SFP affichés", minval = 1, maxval = 100, group = grpLG)
+
+rjbOn      = input.bool(true,  "Afficher les RJB (pivots)",                group = grpRJB)
+rjbLen     = input.int(5,      "Swing lookback RJB", minval = 1,            group = grpRJB)
+rjbBullCol = input.color(color.new(#4CAF50, 90), "RJB haussier",            group = grpRJB, inline = "rc")
+rjbBearCol = input.color(color.new(#F23645, 90), "baissier",                group = grpRJB, inline = "rc")
+rjbMitCol  = input.color(color.new(#787B86, 90), "Couleur RJB mitigé",       group = grpRJB)
+rjbHist    = input.bool(false, "Garder les RJB mitigés",                   group = grpRJB)
+rjbMax     = input.int(10,     "Nombre max de RJB actifs", minval = 1, maxval = 50, group = grpRJB)
+rjbSfpOn   = input.bool(true,  "RJB issu d'un SFP",                         group = grpRJB)
+rjbSfpBull = input.color(color.new(#4CAF50, 70), "SFP-RJB haussier",        group = grpRJB, inline = "sr")
+rjbSfpBear = input.color(color.new(#F23645, 70), "baissier",                group = grpRJB, inline = "sr")
+rjbSfpLen  = input.int(25,     "Longueur boîte SFP-RJB (bougies)", minval = 1, group = grpRJB)
+rjbTxtCol  = input.color(color.white, "Texte des étiquettes RJB",               group = grpRJB)
+rjbSizeIn  = input.string("tiny", "Taille du texte", options = ["tiny", "small", "normal"], group = grpRJB)
+rjbSize    = rjbSizeIn == "tiny" ? size.tiny : rjbSizeIn == "small" ? size.small : size.normal
+
+// ─── Types ───
+type LgLevel
+    float price
+    int   bar
+
+type LgSfp
+    bool  bull
+    float ext        // extrême de la mèche (invalidation)
+    int   bar
+    line  ln
+    label lb
+    line  wk
+
+type RjbZone
+    bool bull
+    float top
+    float bot
+    box  bx
+    bool fixedLen    // true = boîte SFP-RJB de longueur fixe
+
+var array<LgLevel> lgHighs = array.new<LgLevel>()
+var array<LgLevel> lgLows  = array.new<LgLevel>()
+var array<LgSfp>   lgSfps  = array.new<LgSfp>()
+var array<RjbZone> rjbZones = array.new<RjbZone>()
+
+// ─── Pivots (appelés à chaque bougie) ───
+lgPH  = ta.pivothigh(high, lgLen, lgLen)
+lgPL  = ta.pivotlow(low,  lgLen, lgLen)
+rjbPH = ta.pivothigh(high, rjbLen, rjbLen)
+rjbPL = ta.pivotlow(low,  rjbLen, rjbLen)
+
+f_lgDelete(LgSfp s) =>
+    line.delete(s.ln)
+    label.delete(s.lb)
+    line.delete(s.wk)
+
+f_rjbNew(bool bull, float top, float bot, int left, bool fixedLen, color col) =>
+    int right = fixedLen ? left + rjbSfpLen : bar_index
+    box b = box.new(left, top, right, bot, border_color = color(na), bgcolor = col,
+         text = bull ? "RJB+" : "RJB-", text_size = rjbSize, text_color = rjbTxtCol,
+         text_halign = text.align_right, text_valign = text.align_center)
+    array.push(rjbZones, RjbZone.new(bull, top, bot, b, fixedLen))
+
+float lgBearLvl = na
+int   lgBearBar = na
+float lgBullLvl = na
+int   lgBullBar = na
+
+if barstate.isconfirmed
+    // 1) Nouveaux niveaux de liquidité (pivots confirmés)
+    if not na(lgPH)
+        array.push(lgHighs, LgLevel.new(lgPH, bar_index - lgLen))
+        if array.size(lgHighs) > 30
+            array.shift(lgHighs)
+    if not na(lgPL)
+        array.push(lgLows, LgLevel.new(lgPL, bar_index - lgLen))
+        if array.size(lgLows) > 30
+            array.shift(lgLows)
+
+    // 2) Détection des SFP : mèche au-delà du niveau, clôture revenue en deçà
+    if array.size(lgHighs) > 0
+        for i = array.size(lgHighs) - 1 to 0
+            LgLevel lv = array.get(lgHighs, i)
+            if high > lv.price
+                if close < lv.price and (na(lgBearLvl) or lv.price > lgBearLvl)
+                    lgBearLvl := lv.price
+                    lgBearBar := lv.bar
+                array.remove(lgHighs, i)          // niveau consommé (balayé ou cassé)
+    if array.size(lgLows) > 0
+        for i = array.size(lgLows) - 1 to 0
+            LgLevel lv = array.get(lgLows, i)
+            if low < lv.price
+                if close > lv.price and (na(lgBullLvl) or lv.price < lgBullLvl)
+                    lgBullLvl := lv.price
+                    lgBullBar := lv.bar
+                array.remove(lgLows, i)
+
+    float bodyTop = math.max(open, close)
+    float bodyBot = math.min(open, close)
+
+    if lgOn and not na(lgBearLvl)
+        line  l1 = lgShowLine ? line.new(lgBearBar, lgBearLvl, bar_index, lgBearLvl, color = lgBearCol, width = 1) : na
+        label b1 = lgShowLbl  ? label.new(bar_index, high, "SFP-", style = label.style_label_down, color = color.new(lgBearCol, 60), textcolor = color.white, size = size.tiny) : na
+        line  w1 = lgShowWick ? line.new(bar_index, high, bar_index, bodyTop, color = lgBearWick, width = 3) : na
+        array.push(lgSfps, LgSfp.new(false, high, bar_index, l1, b1, w1))
+    if lgOn and not na(lgBullLvl)
+        line  l2 = lgShowLine ? line.new(lgBullBar, lgBullLvl, bar_index, lgBullLvl, color = lgBullCol, width = 1) : na
+        label b2 = lgShowLbl  ? label.new(bar_index, low, "SFP+", style = label.style_label_up, color = color.new(lgBullCol, 60), textcolor = color.white, size = size.tiny) : na
+        line  w2 = lgShowWick ? line.new(bar_index, low, bar_index, bodyBot, color = lgBullWick, width = 3) : na
+        array.push(lgSfps, LgSfp.new(true, low, bar_index, l2, b2, w2))
+    while array.size(lgSfps) > lgMax
+        f_lgDelete(array.shift(lgSfps))
+
+    // 3) RJB issus des SFP : zone = mèche de rejet (corps → extrême), longueur fixe
+    if rjbSfpOn and not na(lgBearLvl)
+        f_rjbNew(false, high, bodyTop, bar_index, true, rjbSfpBear)
+    if rjbSfpOn and not na(lgBullLvl)
+        f_rjbNew(true, bodyBot, low, bar_index, true, rjbSfpBull)
+
+    // 4) RJB sur pivots : mèche « signal » ou mèche « piégée »
+    //    Baissier : sommet confirmé ; zone = du plus haut corps de la grappe
+    //    (bougie pivot + voisines dont la mèche atteint la zone) jusqu'au sommet.
+    if rjbOn and not na(rjbPH)
+        int   k     = rjbLen
+        float top   = high[k]
+        float bPiv  = math.max(open[k], close[k])
+        float bot   = bPiv
+        // mèche piégée : une voisine dont le corps dépasse celui du pivot mais reste sous le sommet
+        float bPrev = math.max(open[k + 1], close[k + 1])
+        float bNext = math.max(open[k - 1], close[k - 1])
+        if bPrev > bot and bPrev < top
+            bot := bPrev
+        if bNext > bot and bNext < top
+            bot := bNext
+        float wick  = top - bPiv
+        float body  = math.abs(close[k] - open[k])
+        bool signalWick  = wick >= body
+        bool trappedWick = bot > bPiv
+        if (signalWick or trappedWick) and top > bot
+            f_rjbNew(false, top, bot, bar_index - k, false, rjbBearCol)
+    if rjbOn and not na(rjbPL)
+        int   k     = rjbLen
+        float bot   = low[k]
+        float bPiv  = math.min(open[k], close[k])
+        float top   = bPiv
+        float bPrev = math.min(open[k + 1], close[k + 1])
+        float bNext = math.min(open[k - 1], close[k - 1])
+        if bPrev < top and bPrev > bot
+            top := bPrev
+        if bNext < top and bNext > bot
+            top := bNext
+        float wick  = bPiv - bot
+        float body  = math.abs(close[k] - open[k])
+        bool signalWick  = wick >= body
+        bool trappedWick = top < bPiv
+        if (signalWick or trappedWick) and top > bot
+            f_rjbNew(true, top, bot, bar_index - k, false, rjbBullCol)
+
+    // 5) Invalidation des SFP : clôture au-delà de l'extrême de la mèche
+    if array.size(lgSfps) > 0
+        for i = array.size(lgSfps) - 1 to 0
+            LgSfp s = array.get(lgSfps, i)
+            bool inval = s.bull ? close < s.ext : close > s.ext
+            if inval and bar_index > s.bar
+                if lgHist
+                    line.set_color(s.ln, color.new(color.gray, 50))
+                    label.set_color(s.lb, color.new(color.gray, 70))
+                else
+                    f_lgDelete(s)
+                array.remove(lgSfps, i)
+
+    // 6) Mise à jour des RJB : extension, mitigation (clôture au-delà de l'extrême)
+    if array.size(rjbZones) > 0
+        for i = array.size(rjbZones) - 1 to 0
+            RjbZone z = array.get(rjbZones, i)
+            bool mitig = z.bull ? close < z.bot : close > z.top
+            if mitig
+                if rjbHist
+                    box.set_bgcolor(z.bx, rjbMitCol)
+                    if not z.fixedLen
+                        box.set_right(z.bx, bar_index)
+                else
+                    box.delete(z.bx)
+                array.remove(rjbZones, i)
+            else if not z.fixedLen
+                box.set_right(z.bx, bar_index)
+            else if bar_index > box.get_right(z.bx)
+                array.remove(rjbZones, i)   // boîte SFP-RJB arrivée à sa longueur : figée
+    // limite du nombre de RJB actifs (les plus anciens sont retirés)
+    while array.size(rjbZones) > rjbMax
+        box.delete(array.shift(rjbZones).bx)
+
+// ─── Alertes ───
+alertcondition(lgOn and not na(lgBullLvl), "SFP haussier (Liquidity Grab)", "SFP haussier : balayage d'un creux et clôture au-dessus")
+alertcondition(lgOn and not na(lgBearLvl), "SFP baissier (Liquidity Grab)", "SFP baissier : balayage d'un sommet et clôture en dessous")
+
+// ============================================================================
+// EMA 20 / 50 / 100 / 200
+// ============================================================================
+string G_EMA = "EMA 20 / 50 / 100 / 200"
+bool  emaOn = input.bool(true, "Afficher les EMA", group = G_EMA)
+int   emaL1 = input.int(20,  "EMA 1 : longueur", minval = 1, group = G_EMA)
+color emaC1 = input.color(color.red, "EMA 1 : couleur", group = G_EMA)
+int   emaL2 = input.int(50,  "EMA 2 : longueur", minval = 1, group = G_EMA)
+color emaC2 = input.color(color.orange, "EMA 2 : couleur", group = G_EMA)
+int   emaL3 = input.int(100, "EMA 3 : longueur", minval = 1, group = G_EMA)
+color emaC3 = input.color(color.aqua, "EMA 3 : couleur", group = G_EMA)
+int   emaL4 = input.int(200, "EMA 4 : longueur", minval = 1, group = G_EMA)
+color emaC4 = input.color(color.blue, "EMA 4 : couleur", group = G_EMA)
+int   emaW  = input.int(1, "Épaisseur", minval = 1, maxval = 4, group = G_EMA)
+plot(emaOn ? ta.ema(close, emaL1) : na, "EMA 20",  color = emaC1, linewidth = emaW)
+plot(emaOn ? ta.ema(close, emaL2) : na, "EMA 50",  color = emaC2, linewidth = emaW)
+plot(emaOn ? ta.ema(close, emaL3) : na, "EMA 100", color = emaC3, linewidth = emaW)
+plot(emaOn ? ta.ema(close, emaL4) : na, "EMA 200", color = emaC4, linewidth = emaW)
