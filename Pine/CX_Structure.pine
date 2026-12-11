@@ -748,3 +748,78 @@ alertcondition(sptTrend != sptTrend[1], "SuperTrend Direction Change", "SuperTre
 alertcondition(swUp, "Sweep SSL ✓", "CX Struct : SSL pris avec retour et volume (Sweep ✓) sur {{ticker}} ({{interval}})")
 alertcondition(swDn, "Sweep BSL ✓", "CX Struct : BSL pris avec retour et volume (Sweep ✓) sur {{ticker}} ({{interval}})")
 alertcondition(eqTaken, "EQH / EQL pris", "CX Struct : un EQH / EQL vient d'être pris sur {{ticker}} ({{interval}})")
+
+// ============================================================================
+// POC JAMBE MTF · position du prix par rapport au POC de la jambe en cours
+// Même calcul que le profil de jambe ci-dessus (dernier pivot → maintenant,
+// « Swing length » et « Rows » repris), appliqué à chaque unité de temps.
+// ============================================================================
+string mpGrp = "POC jambe MTF"
+bool   mpOn  = input.bool(true, "Tableau position du prix / POC jambe", group = mpGrp)
+string mpTf1 = input.timeframe("5",   "UT 1", group = mpGrp)
+string mpTf2 = input.timeframe("15",  "UT 2", group = mpGrp)
+string mpTf3 = input.timeframe("60",  "UT 3", group = mpGrp)
+string mpTf4 = input.timeframe("240", "UT 4", group = mpGrp)
+float  mpTol = input.float(0.1, "Zone « sur le POC » (× ATR 14 du graphique)", minval = 0.0, step = 0.05, group = mpGrp)
+string mpPos = input.string("Bas droite", "Position du tableau", options = ["Haut droite", "Bas droite", "Bas gauche", "Haut gauche", "Milieu droite"], group = mpGrp)
+color  mpTxt = input.color(color.white, "Couleur du texte", group = mpGrp)
+
+// POC de la jambe en cours, calculé dans l'UT demandée (sur sa dernière bougie)
+f_legPoc(int len, int rows) =>
+    float ph = ta.pivothigh(high, len, len)
+    float pl = ta.pivotlow(low, len, len)
+    var int lx = na
+    if not na(ph) or not na(pl)
+        lx := bar_index - len
+    float poc = na
+    if barstate.islast and not na(lx)
+        [plo, prs, prv] = f_prof(bar_index - lx + 1, rows)
+        poc := f_poc(plo, prs, prv)
+    poc
+
+float mpP1 = request.security(syminfo.tickerid, mpTf1, f_legPoc(lqLen, lgRows))
+float mpP2 = request.security(syminfo.tickerid, mpTf2, f_legPoc(lqLen, lgRows))
+float mpP3 = request.security(syminfo.tickerid, mpTf3, f_legPoc(lqLen, lgRows))
+float mpP4 = request.security(syminfo.tickerid, mpTf4, f_legPoc(lqLen, lgRows))
+float mpAtr = ta.atr(14)
+
+f_mpName(string tf) =>
+    tf == "1" ? "M1" : tf == "3" ? "M3" : tf == "5" ? "M5" : tf == "15" ? "M15" : tf == "30" ? "M30" : tf == "60" ? "H1" : tf == "120" ? "H2" : tf == "240" ? "H4" : tf == "D" or tf == "1D" ? "D1" : tf
+
+f_mpRow(table tb, int row, string tf, float poc) =>
+    color bg = color.new(color.black, 30)
+    string st = ""
+    color  sc = color.gray
+    bool lower = timeframe.in_seconds(tf) < timeframe.in_seconds()
+    float d = close - poc
+    if lower
+        st := "UT < graphique"
+    else if na(poc)
+        st := "pas de pivot"
+    else if math.abs(d) <= mpTol * nz(mpAtr)
+        st := "sur le POC"
+        sc := color.gray
+    else if d > 0
+        st := "au-dessus"
+        sc := color.new(#089981, 0)
+    else
+        st := "en dessous"
+        sc := color.new(#F23645, 0)
+    table.cell(tb, 0, row, f_mpName(tf), text_color = mpTxt, bgcolor = bg, text_size = size.tiny)
+    table.cell(tb, 1, row, lower or na(poc) ? "—" : str.tostring(poc, format.mintick), text_color = mpTxt, bgcolor = bg, text_size = size.tiny)
+    table.cell(tb, 2, row, st, text_color = color.white, bgcolor = lower or na(poc) ? bg : color.new(sc, 40), text_size = size.tiny)
+    table.cell(tb, 3, row, lower or na(poc) ? "—" : (d >= 0 ? "+" : "") + str.tostring(d, "#.0"), text_color = mpTxt, bgcolor = bg, text_size = size.tiny)
+
+var table mpTbl = na
+if mpOn and barstate.islast
+    if na(mpTbl)
+        mpTbl := table.new(mpPos == "Haut droite" ? position.top_right : mpPos == "Bas gauche" ? position.bottom_left : mpPos == "Haut gauche" ? position.top_left : mpPos == "Milieu droite" ? position.middle_right : position.bottom_right, 4, 5, border_width = 1)
+    color hb = color.new(color.black, 10)
+    table.cell(mpTbl, 0, 0, "POC jambe", text_color = mpTxt, bgcolor = hb, text_size = size.tiny)
+    table.cell(mpTbl, 1, 0, "niveau", text_color = mpTxt, bgcolor = hb, text_size = size.tiny)
+    table.cell(mpTbl, 2, 0, "prix", text_color = mpTxt, bgcolor = hb, text_size = size.tiny)
+    table.cell(mpTbl, 3, 0, "écart", text_color = mpTxt, bgcolor = hb, text_size = size.tiny)
+    f_mpRow(mpTbl, 1, mpTf1, mpP1)
+    f_mpRow(mpTbl, 2, mpTf2, mpP2)
+    f_mpRow(mpTbl, 3, mpTf3, mpP3)
+    f_mpRow(mpTbl, 4, mpTf4, mpP4)
