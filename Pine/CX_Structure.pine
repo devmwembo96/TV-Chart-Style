@@ -4,6 +4,7 @@
 //   • Liquidité au repos BSL / SSL notée par le volume (● / ●● / ●●●), Sweep ✓ confirmé par le volume,
 //     profil de volume de la jambe en cours (dernier pivot → maintenant).
 //   • Fibonacci automatique sur la dernière jambe, zone OTE 0,62 – 0,79, confluence avec niveaux clés / BSL / SSL / POC.
+//   • Supertrend (ATR 10 × 3) avec signaux Buy / Sell.
 //   • Volume profile : jour, semaine ou N dernières bougies ; POC, zone de valeur (VAH / VAL) ;
 //     profil de la journée précédente (J-1) avec POC / VAH / VAL J-1 ; naked POC (POC jamais retouchés).
 
@@ -601,6 +602,45 @@ if barstate.islast
                     cf += (cf == "" ? "" : " / ") + "nPOC"
         color zc = cf != "" ? fbCfC : fbOteC
         array.push(fbBoxes, box.new(t1, oTop, xe, oBot, xloc = xloc.bar_time, border_color = color.new(zc, 50), bgcolor = color.new(zc, cf != "" ? 78 : 88), text = "OTE" + (cf != "" ? " + " + cf : "") + (fbLast == 1 ? "  (achat)" : "  (vente)"), text_size = size.tiny, text_color = zc, text_halign = text.align_left, text_valign = text.align_top))
+
+// ============================================================================
+// SUPERTREND (reprise du « Supertrend » public de TradingView, réécrit en Pine v6)
+//   Ligne verte sous le prix = tendance haussière ; ligne rouge au-dessus = tendance baissière.
+//   « Buy » / « Sell » au changement de tendance.
+// ============================================================================
+string G_SPT = "Supertrend"
+bool  sptOn    = input.bool(true, "Show Supertrend", group = G_SPT)
+int   sptPer   = input.int(10, "ATR Period", minval = 1, group = G_SPT)
+float sptSrc   = input.source(hl2, "Source", group = G_SPT)
+float sptMult  = input.float(3.0, "ATR Multiplier", step = 0.1, group = G_SPT)
+bool  sptAtrM  = input.bool(true, "Change ATR Calculation Method ?", group = G_SPT)
+bool  sptSig   = input.bool(true, "Show Buy/Sell Signals ?", group = G_SPT)
+bool  sptHl    = input.bool(true, "Highlighter On/Off ?", group = G_SPT)
+
+float sptAtr = sptAtrM ? ta.atr(sptPer) : ta.sma(ta.tr, sptPer)
+float sptUp  = sptSrc - sptMult * sptAtr
+float sptUp1 = nz(sptUp[1], sptUp)
+sptUp := close[1] > sptUp1 ? math.max(sptUp, sptUp1) : sptUp
+float sptDn  = sptSrc + sptMult * sptAtr
+float sptDn1 = nz(sptDn[1], sptDn)
+sptDn := close[1] < sptDn1 ? math.min(sptDn, sptDn1) : sptDn
+var int sptTrend = 1
+sptTrend := sptTrend == -1 and close > sptDn1 ? 1 : sptTrend == 1 and close < sptUp1 ? -1 : sptTrend
+bool sptBuy  = sptTrend == 1 and sptTrend[1] == -1
+bool sptSell = sptTrend == -1 and sptTrend[1] == 1
+
+upPlotS = plot(sptOn and sptTrend == 1 ? sptUp : na, "Up Trend", color = color.green, linewidth = 2, style = plot.style_linebr)
+plotshape(sptOn and sptBuy ? sptUp : na, "UpTrend Begins", shape.circle, location.absolute, color.green, size = size.tiny)
+plotshape(sptOn and sptBuy and sptSig ? sptUp : na, "Buy", shape.labelup, location.absolute, color.green, text = "Buy", textcolor = color.white, size = size.tiny)
+dnPlotS = plot(sptOn and sptTrend == -1 ? sptDn : na, "Down Trend", color = color.red, linewidth = 2, style = plot.style_linebr)
+plotshape(sptOn and sptSell ? sptDn : na, "DownTrend Begins", shape.circle, location.absolute, color.red, size = size.tiny)
+plotshape(sptOn and sptSell and sptSig ? sptDn : na, "Sell", shape.labeldown, location.absolute, color.red, text = "Sell", textcolor = color.white, size = size.tiny)
+mPlotS = plot(sptOn ? ohlc4 : na, "", display = display.none)
+fill(mPlotS, upPlotS, color = sptOn and sptHl and sptTrend == 1 ? color.new(color.green, 90) : na, title = "UpTrend Highlighter")
+fill(mPlotS, dnPlotS, color = sptOn and sptHl and sptTrend == -1 ? color.new(color.red, 90) : na, title = "DownTrend Highlighter")
+alertcondition(sptBuy, "SuperTrend Buy", "SuperTrend Buy!")
+alertcondition(sptSell, "SuperTrend Sell", "SuperTrend Sell!")
+alertcondition(sptTrend != sptTrend[1], "SuperTrend Direction Change", "SuperTrend has changed direction!")
 
 // ============================================================================
 // ALERTES
