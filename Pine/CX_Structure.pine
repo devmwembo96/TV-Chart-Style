@@ -1,7 +1,7 @@
 // This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
 // CX Structure · niveaux clés + liquidité BSL / SSL + volume profile + Fibonacci
 //   • Niveaux clés : PDH / PDL / PDC, PWH / PWL, PMH / PML, ouverture du jour, de la semaine et de l'année.
-//   • Liquidité au repos BSL / SSL notée par le volume, EQH / EQL (sommets / creux égaux) (● / ●● / ●●●), Sweep ✓ confirmé par le volume,
+//   • Liquidité au repos BSL / SSL notée par le volume, EQH / EQL (sommets / creux égaux en H1 et M15) (● / ●● / ●●●), Sweep ✓ confirmé par le volume,
 //     profil de volume de la jambe en cours (dernier pivot → maintenant).
 //   • Fibonacci automatique sur la dernière jambe, zone OTE 0,62 – 0,79, confluence avec niveaux clés / BSL / SSL / POC.
 //   • Supertrend (ATR 10 × 3) avec signaux Buy / Sell.
@@ -124,10 +124,13 @@ bool  lqLbl   = input.bool(true, "BSL / SSL labels", group = G_L)
 color lqC     = input.color(#90A4AE, "Color", group = G_L)
 bool  lqScore = input.bool(true, "Volume strength (● / ●● / ●●●)", group = G_L)
 int   lqVolN  = input.int(1500, "Strength : volume lookback (bars)", minval = 100, maxval = 1500, group = G_L)
-bool  eqOn    = input.bool(true, "Equal highs / lows (EQH / EQL)", group = G_L, tooltip = "Deux sommets (ou deux creux) de liquidité presque au même prix = EQH / EQL : liquidité double, cible fréquente des prises. Disparaît dès qu'une mèche le dépasse.")
-float eqTolM  = input.float(0.15, "EQH / EQL : tolérance (× ATR 14)", minval = 0.01, step = 0.01, group = G_L)
-int   eqMax   = input.int(4, "EQH / EQL : max shown per side", minval = 1, maxval = 10, group = G_L)
-color eqC     = input.color(#FFFFFF, "EQH / EQL color", group = G_L)
+bool   eqOn   = input.bool(true, "Equal highs / lows (EQH / EQL)", group = G_L, tooltip = "Deux sommets (ou deux creux) presque au même prix = EQH / EQL : liquidité double, cible fréquente des prises. Calculés en H1 et en M15, affichés sur l'UT du graphique (M1, M5…). Disparaît dès qu'une mèche le dépasse.")
+string eqTf1  = input.timeframe("60", "EQH / EQL : UT 1", group = G_L)
+string eqTf2  = input.timeframe("15", "EQH / EQL : UT 2", group = G_L)
+int    eqLen  = input.int(5, "EQH / EQL : pivot length", minval = 2, maxval = 30, group = G_L)
+float  eqTolM = input.float(0.15, "EQH / EQL : tolérance (× ATR 14 du graphique)", minval = 0.01, step = 0.01, group = G_L)
+int    eqMax  = input.int(4, "EQH / EQL : max shown per side", minval = 1, maxval = 10, group = G_L)
+color  eqC    = input.color(#FFFFFF, "EQH / EQL color", group = G_L)
 
 string G_SW = "Sweep"
 bool  swOn   = input.bool(true, "Sweep ✓ (volume-confirmed)", group = G_SW)
@@ -198,37 +201,6 @@ float lqPL  = lqHtf ? (lqNew ? hPL : na) : cPL
 int   lqPT  = lqHtf ? hT : time[lqLen]
 string lqTag = not lqHtf ? "" : lqTf == "60" ? " H1" : lqTf == "240" ? " H4" : lqTf == "D" or lqTf == "1D" ? " D1" : lqTf == "15" ? " M15" : lqTf == "30" ? " M30" : " " + lqTf
 // lqHB / lqLB = bougie du graphique où le niveau est connu (un niveau n'est pas « pris » sur cette même bougie)
-// EQH / EQL : nouveau pivot presque au même prix qu'un pivot encore non pris du même côté
-var array<float> eqHY  = array.new<float>()
-var array<int>   eqHT  = array.new<int>()
-var array<int>   eqHB  = array.new<int>()
-var array<float> eqLY  = array.new<float>()
-var array<int>   eqLT  = array.new<int>()
-var array<int>   eqLB  = array.new<int>()
-f_eqFind(array<float> lv, array<int> lt, float y) =>
-    float tol = eqTolM * nz(atr)
-    int   tm  = na
-    float yy  = na
-    int   n   = array.size(lv)
-    if n > 0
-        for k = n - 1 to math.max(0, n - 6)
-            if math.abs(array.get(lv, k) - y) <= tol
-                tm := array.get(lt, k)
-                yy := array.get(lv, k)
-                break
-    [tm, yy]
-if eqOn and not na(lqPH)
-    [eT, eY] = f_eqFind(lqHL, lqHT, lqPH)
-    if not na(eT)
-        array.push(eqHY, math.max(lqPH, eY))
-        array.push(eqHT, eT)
-        array.push(eqHB, bar_index)
-if eqOn and not na(lqPL)
-    [eT, eY] = f_eqFind(lqLL, lqLT, lqPL)
-    if not na(eT)
-        array.push(eqLY, math.min(lqPL, eY))
-        array.push(eqLT, eT)
-        array.push(eqLB, bar_index)
 if not na(lqPH)
     array.push(lqHL, lqPH)
     array.push(lqHB, bar_index)
@@ -237,30 +209,68 @@ if not na(lqPL)
     array.push(lqLL, lqPL)
     array.push(lqLB, bar_index)
     array.push(lqLT, lqPT)
-// EQH / EQL pris par une mèche : retirés
+// ============================================================================
+// EQH / EQL multi-UT (H1 et M15 par défaut), affichés sur l'UT du graphique
+// ============================================================================
+f_eqPrev(int len) =>
+    [ta.pivothigh(high, len, len)[1], ta.pivotlow(low, len, len)[1], time[len + 1]]
+bool eqOk1 = timeframe.in_seconds(eqTf1) >= timeframe.in_seconds()
+bool eqOk2 = timeframe.in_seconds(eqTf2) >= timeframe.in_seconds()
+[e1H, e1L, e1T] = request.security(syminfo.tickerid, eqOk1 ? eqTf1 : timeframe.period, f_eqPrev(eqLen), lookahead = barmerge.lookahead_on)
+[e2H, e2L, e2T] = request.security(syminfo.tickerid, eqOk2 ? eqTf2 : timeframe.period, f_eqPrev(eqLen), lookahead = barmerge.lookahead_on)
+bool eqNew1 = eqOk1 and timeframe.change(eqTf1)
+bool eqNew2 = eqOk2 and timeframe.change(eqTf2)
+
+type EqP
+    float y
+    int   t
+    int   b
+    int   side      // 1 sommet, -1 creux
+    int   tf        // 1 ou 2
+var array<EqP> eqCand = array.new<EqP>()     // sommets / creux encore non pris
+var array<EqP> eqList = array.new<EqP>()     // EQH / EQL actifs
+
+f_eqTag(int tf) =>
+    string s = tf == 1 ? eqTf1 : eqTf2
+    s == "60" ? "H1" : s == "240" ? "H4" : s == "15" ? "M15" : s == "30" ? "M30" : s == "5" ? "M5" : s
+
+f_eqAdd(float y, int t, int side, int tf) =>
+    if eqOn and not na(y)
+        float tol = eqTolM * nz(atr)
+        int   n   = array.size(eqCand)
+        if n > 0
+            for k = n - 1 to 0
+                EqP c = array.get(eqCand, k)
+                if c.tf == tf and c.side == side and math.abs(c.y - y) <= tol
+                    array.push(eqList, EqP.new(side == 1 ? math.max(c.y, y) : math.min(c.y, y), c.t, bar_index, side, tf))
+                    break
+        array.push(eqCand, EqP.new(y, t, bar_index, side, tf))
+        if array.size(eqCand) > 80
+            array.shift(eqCand)
+        if array.size(eqList) > 40
+            array.shift(eqList)
+
+if eqNew1
+    f_eqAdd(e1H, e1T, 1, 1)
+    f_eqAdd(e1L, e1T, -1, 1)
+if eqNew2
+    f_eqAdd(e2H, e2T, 1, 2)
+    f_eqAdd(e2L, e2T, -1, 2)
+
+// pris par une mèche (après la bougie où ils sont connus) : retirés
 bool eqTaken = false
-if array.size(eqHY) > 0
-    for k = array.size(eqHY) - 1 to 0
-        if high > array.get(eqHY, k) and bar_index > array.get(eqHB, k)
-            array.remove(eqHY, k)
-            array.remove(eqHT, k)
-            array.remove(eqHB, k)
+if array.size(eqCand) > 0
+    for k = array.size(eqCand) - 1 to 0
+        EqP c = array.get(eqCand, k)
+        if bar_index > c.b and (c.side == 1 ? high > c.y : low < c.y)
+            array.remove(eqCand, k)
+if array.size(eqList) > 0
+    for k = array.size(eqList) - 1 to 0
+        EqP c = array.get(eqList, k)
+        if bar_index > c.b and (c.side == 1 ? high > c.y : low < c.y)
+            array.remove(eqList, k)
             eqTaken := true
-if array.size(eqLY) > 0
-    for k = array.size(eqLY) - 1 to 0
-        if low < array.get(eqLY, k) and bar_index > array.get(eqLB, k)
-            array.remove(eqLY, k)
-            array.remove(eqLT, k)
-            array.remove(eqLB, k)
-            eqTaken := true
-while array.size(eqHY) > 20
-    array.shift(eqHY)
-    array.shift(eqHT)
-    array.shift(eqHB)
-while array.size(eqLY) > 20
-    array.shift(eqLY)
-    array.shift(eqLT)
-    array.shift(eqLB)
+
 var array<line>  eqLines = array.new<line>()
 var array<label> eqLbls  = array.new<label>()
 if barstate.islast
@@ -272,15 +282,18 @@ if barstate.islast
     array.clear(eqLbls)
     if eqOn
         int xe = time + lqExt * timeframe.in_seconds() * 1000
-        for side = 0 to 1
-            array<float> ys = side == 0 ? eqHY : eqLY
-            array<int>   ts = side == 0 ? eqHT : eqLT
-            int n = array.size(ys)
-            if n > 0
-                for k = 0 to math.min(n, eqMax) - 1
-                    float y = array.get(ys, n - 1 - k)
-                    array.push(eqLines, line.new(array.get(ts, n - 1 - k), y, xe, y, xloc = xloc.bar_time, color = eqC, width = 1))
-                    array.push(eqLbls, label.new(array.get(ts, n - 1 - k), y, side == 0 ? "EQH" : "EQL", xloc = xloc.bar_time, style = side == 0 ? label.style_label_down : label.style_label_up, color = color.new(eqC, 100), textcolor = eqC, size = size.tiny, text_formatting = text.format_bold))
+        int nH = 0
+        int nL = 0
+        int n  = array.size(eqList)
+        if n > 0
+            for k = n - 1 to 0
+                EqP c = array.get(eqList, k)
+                bool ok = c.side == 1 ? nH < eqMax : nL < eqMax
+                if ok
+                    nH += c.side == 1 ? 1 : 0
+                    nL += c.side == -1 ? 1 : 0
+                    array.push(eqLines, line.new(c.t, c.y, xe, c.y, xloc = xloc.bar_time, color = eqC, width = 1))
+                    array.push(eqLbls, label.new(c.t, c.y, (c.side == 1 ? "EQH " : "EQL ") + f_eqTag(c.tf), xloc = xloc.bar_time, style = c.side == 1 ? label.style_label_down : label.style_label_up, color = color.new(eqC, 100), textcolor = eqC, size = size.tiny, text_formatting = text.format_bold))
 
 // niveaux pris (mèche au-delà) : retirés ; Sweep ✓ si clôture revenue + volume
 float vAvg  = ta.sma(volume, 20)
@@ -679,12 +692,9 @@ if barstate.islast
             for y in npY
                 if y >= oBot - tol and y <= oTop + tol
                     cf += (cf == "" ? "" : " / ") + "nPOC"
-            for y in eqHY
-                if y >= oBot - tol and y <= oTop + tol
-                    cf += (cf == "" ? "" : " / ") + "EQH"
-            for y in eqLY
-                if y >= oBot - tol and y <= oTop + tol
-                    cf += (cf == "" ? "" : " / ") + "EQL"
+            for c in eqList
+                if c.y >= oBot - tol and c.y <= oTop + tol
+                    cf += (cf == "" ? "" : " / ") + (c.side == 1 ? "EQH " : "EQL ") + f_eqTag(c.tf)
         color zc = cf != "" ? fbCfC : fbOteC
         array.push(fbBoxes, box.new(t1, oTop, xe, oBot, xloc = xloc.bar_time, border_color = color.new(zc, 50), bgcolor = color.new(zc, cf != "" ? 78 : 88), text = "OTE" + (cf != "" ? " + " + cf : "") + (fbLast == 1 ? "  (achat)" : "  (vente)"), text_size = size.tiny, text_color = zc, text_halign = text.align_left, text_valign = text.align_top))
 
