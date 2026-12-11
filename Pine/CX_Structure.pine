@@ -5,7 +5,7 @@
 //     profil de volume de la jambe en cours (dernier pivot → maintenant).
 //   • Fibonacci automatique sur la dernière jambe, zone OTE 0,62 – 0,79, confluence avec niveaux clés / BSL / SSL / POC.
 //   • Volume profile : jour, semaine ou N dernières bougies ; POC, zone de valeur (VAH / VAL) ;
-//     profil de la journée précédente (J-1) avec POC / VAH / VAL J-1.
+//     profil de la journée précédente (J-1) avec POC / VAH / VAL J-1 ; naked POC (POC jamais retouchés).
 
 //@version=6
 indicator("CX Structure", shorttitle = "CX Struct", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 200, max_bars_back = 5000)
@@ -369,6 +369,59 @@ f_vpCalc(int i0, int i1, int rows) =>
                 dn -= 1
                 acc += vd
     [lo, rs, rv, poc, up, dn]
+
+// ============================================================================
+// NAKED POC : POC d'une journée terminée que le prix n'a jamais retouché depuis
+// ============================================================================
+string G_NP = "Naked POC"
+bool  npOn  = input.bool(true, "Show naked POC", group = G_NP)
+int   npMax = input.int(5, "Naked POC shown (most recent)", minval = 1, maxval = 20, group = G_NP)
+int   npExt = input.int(15, "Right extension (bars)", minval = 0, maxval = 200, group = G_NP)
+color npC   = input.color(#FFEB3B, "Color", group = G_NP)
+
+var array<float> npY = array.new<float>()
+var array<int>   npT = array.new<int>()
+var int npDayS = na
+bool npTouched = false
+if timeframe.change("D") and timeframe.in_seconds() < 86400
+    // la journée qui vient de se terminer : son POC devient candidat « naked »
+    if npOn and not na(npDayS) and bar_index - npDayS >= 2
+        int i1 = math.min(bar_index - npDayS, 4900)
+        [nlo, nrs, nrv, npoc, nup, ndn] = f_vpCalc(1, i1, vpRows)
+        if nrs > 0 and array.max(nrv) > 0
+            array.push(npY, nlo + (npoc + 0.5) * nrs)
+            array.push(npT, time[i1])
+            if array.size(npY) > 60
+                array.shift(npY)
+                array.shift(npT)
+    npDayS := bar_index
+// retouché par le prix (mèche comprise) → plus « naked »
+if array.size(npY) > 0
+    for k = array.size(npY) - 1 to 0
+        float y = array.get(npY, k)
+        if low <= y and high >= y
+            array.remove(npY, k)
+            array.remove(npT, k)
+            npTouched := true
+
+var array<line>  npLines = array.new<line>()
+var array<label> npLbls  = array.new<label>()
+if barstate.islast
+    for l in npLines
+        line.delete(l)
+    for b in npLbls
+        label.delete(b)
+    array.clear(npLines)
+    array.clear(npLbls)
+    int nn = array.size(npY)
+    if npOn and nn > 0
+        int xe = time + npExt * timeframe.in_seconds() * 1000
+        for k = 0 to math.min(nn, npMax) - 1
+            float y  = array.get(npY, nn - 1 - k)
+            int   t0 = array.get(npT, nn - 1 - k)
+            array.push(npLines, line.new(t0, y, xe, y, xloc = xloc.bar_time, color = npC, width = 1))
+            array.push(npLbls, label.new(xe, y, "nPOC " + str.format_time(t0, "dd/MM") + "  " + str.tostring(y, format.mintick), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(npC, 100), textcolor = npC, size = size.tiny, text_formatting = text.format_bold))
+alertcondition(npTouched, "Naked POC touché", "CX Struct : le prix touche un naked POC sur {{ticker}} ({{interval}})")
 var float vpPocY = na
 var array<box>   vpBoxes = array.new<box>()
 var array<line>  vpLns   = array.new<line>()
@@ -539,6 +592,9 @@ if barstate.islast
                     cf += (cf == "" ? "" : " / ") + "SSL" + lqTag
             if not na(vpPocY) and vpPocY >= oBot - tol and vpPocY <= oTop + tol
                 cf += (cf == "" ? "" : " / ") + "POC"
+            for y in npY
+                if y >= oBot - tol and y <= oTop + tol
+                    cf += (cf == "" ? "" : " / ") + "nPOC"
         color zc = cf != "" ? fbCfC : fbOteC
         array.push(fbBoxes, box.new(t1, oTop, xe, oBot, xloc = xloc.bar_time, border_color = color.new(zc, 50), bgcolor = color.new(zc, cf != "" ? 78 : 88), text = "OTE" + (cf != "" ? " + " + cf : "") + (fbLast == 1 ? "  (achat)" : "  (vente)"), text_size = size.tiny, text_color = zc, text_halign = text.align_left, text_valign = text.align_top))
 
