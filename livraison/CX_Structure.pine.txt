@@ -1,6 +1,6 @@
 ﻿// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
 // CX Structure · niveaux clés + liquidité BSL / SSL + volume profile + Fibonacci
-//   • Niveaux clés : PDH / PDL, PWH / PWL, PMH / PML, ouverture du jour, de la semaine et de l'année.
+//   • Niveaux clés : PDH / PDL / PDC, PWH / PWL, PMH / PML, ouverture du jour, de la semaine et de l'année.
 //   • Liquidité au repos BSL / SSL notée par le volume (● / ●● / ●●●), Sweep ✓ confirmé par le volume,
 //     profil de volume de la jambe en cours (dernier pivot → maintenant).
 //   • Fibonacci automatique sur la dernière jambe, zone OTE 0,62 – 0,79, confluence avec niveaux clés / BSL / SSL / POC.
@@ -19,6 +19,8 @@ string G_K = "Key levels"
 bool   kOn    = input.bool(true, "Show key levels", group = G_K)
 bool   kD     = input.bool(true, "PDH / PDL", group = G_K)
 color  kDc    = input.color(#2962FF, "PDH / PDL color", group = G_K)
+bool   kPC    = input.bool(true, "PDC (previous day close)", group = G_K)
+color  kPCc   = input.color(#FFFFFF, "PDC color", group = G_K)
 bool   kW     = input.bool(true, "PWH / PWL", group = G_K)
 color  kWc    = input.color(#9C27B0, "PWH / PWL color", group = G_K)
 bool   kM     = input.bool(true, "PMH / PML", group = G_K)
@@ -36,7 +38,7 @@ float  kMerge = input.float(0.3, "Label merge distance (× ATR 14)", minval = 0.
 string kSty   = kStyIn == "Solid" ? line.style_solid : kStyIn == "Dotted" ? line.style_dotted : line.style_dashed
 
 // niveaux de la période précédente (terminée) et ouverture de la période en cours : pas de repeinture
-[dH, dL, dT, dO] = request.security(syminfo.tickerid, "D", [high[1], low[1], time, open], lookahead = barmerge.lookahead_on)
+[dH, dL, dT, dO, dC] = request.security(syminfo.tickerid, "D", [high[1], low[1], time, open, close[1]], lookahead = barmerge.lookahead_on)
 [wH, wL, wT, wO] = request.security(syminfo.tickerid, "W", [high[1], low[1], time, open], lookahead = barmerge.lookahead_on)
 [mH, mL, mT]     = request.security(syminfo.tickerid, "M", [high[1], low[1], time], lookahead = barmerge.lookahead_on)
 [yT, yO]         = request.security(syminfo.tickerid, "12M", [time, open], lookahead = barmerge.lookahead_on)
@@ -71,6 +73,8 @@ if barstate.islast
         if kD
             f_kl(dT, dH, "PDH", kDc, xr)
             f_kl(dT, dL, "PDL", kDc, xr)
+        if kPC
+            f_kl(dT, dC, "PDC", kPCc, xr)
         if kW
             f_kl(wT, wH, "PWH", kWc, xr)
             f_kl(wT, wL, "PWL", kWc, xr)
