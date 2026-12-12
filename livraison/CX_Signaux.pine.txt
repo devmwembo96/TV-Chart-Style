@@ -7,7 +7,7 @@
 //          ligne jusqu'à ce qu'une clôture la casse.
 //       B. même direction : le dernier swing de chaque UT est HH / HL (haussière) ou LH / LL (baissière) ;
 //          petit tableau M15 / H1 et « Alignée ↑ / ↓ ».
-//   • BOS M15 / H1 dans le tableau ; Liquidity Grab (SFP) + Rejection Blocks (RJB) ; EMA 20 / 50 / 100 / 200.
+//   • BOS M15 / H1 dans le tableau ; Liquidity Grab (SFP) + Rejection Blocks (RJB) , EMA 20 / 50 / 100 / 200 ; VWAP + divergences VWAP (Flux Charts).
 //   • Bougies (pin bar, englobante, sortie d'inside bar) colorées seulement si :
 //       1. la bougie touche un niveau (structure ×2, CRT 4H / Daily, PDH / PDL) ;
 //       2. elle va dans le sens de la structure alignée ;
@@ -804,3 +804,84 @@ plot(emaOn ? ta.ema(close, emaL1) : na, "EMA 20",  color = emaC1, linewidth = em
 plot(emaOn ? ta.ema(close, emaL2) : na, "EMA 50",  color = emaC2, linewidth = emaW)
 plot(emaOn ? ta.ema(close, emaL3) : na, "EMA 100", color = emaC3, linewidth = emaW)
 plot(emaOn ? ta.ema(close, emaL4) : na, "EMA 200", color = emaC4, linewidth = emaW)
+
+// ============================================================================
+// VWAP DIVERGENCE · d'après « VWAP Divergence | Flux Charts » (© fluxchart, MPL 2.0), réécrit en Pine v6
+//   Divergence haussière : le prix monte alors que le VWAP baisse, après une baisse de plus de k × ATR.
+//   Divergence baissière : l'inverse. Pas de signal si un gap > ATR apparaît dans la fenêtre.
+// ============================================================================
+string G_VW = "VWAP Divergence"
+bool   vwHideDWM = input.bool(false, "Hide VWAP on 1D or Above", group = G_VW)
+string vwAnchor  = input.string("Session", "Anchor Period", options = ["Session", "Week", "Month", "Quarter", "Year", "Decade", "Century", "Earnings", "Dividends", "Splits"], group = G_VW)
+float  vwSrc     = input.source(hlc3, "Source", group = G_VW)
+int    vwOffset  = input.int(0, "Offset", group = G_VW)
+int    vwLook    = input.int(5, "Lookback Period", minval = 1, group = G_VW, tooltip = "How long the lookback period is to determine whether the increase/decrease is enough to trigger a divergence")
+float  vwAtrM    = input.float(3, "ATR Multiplier", step = 0.1, group = G_VW, tooltip = "How much the ATR is multiplied by to determine whether the increase/decrease over the last {Lookback bars} is enough to trigger a divergence.")
+color  vwBearC   = input.color(color.red, "VWAP down color", group = G_VW)
+color  vwBullC   = input.color(color.lime, "VWAP up color", group = G_VW)
+bool   vwAltCol  = input.bool(true, "Trend Coloring", group = G_VW, tooltip = "Determines whether the VWAP line will alternate between red (decreasing) and green (increasing).")
+bool   vwShow    = input.bool(true, "Show VWAP", group = G_VW)
+string vwSizeIn  = input.string("Normal", "Divergence Plot Size", options = ["Small", "Normal", "Large"], group = G_VW)
+bool   vwBearAl  = input.bool(true, "Bearish divergence alerts", group = G_VW)
+bool   vwBullAl  = input.bool(true, "Bullish divergence alerts", group = G_VW)
+int    vwSize    = vwSizeIn == "Small" ? 3 : vwSizeIn == "Normal" ? 5 : 7
+
+var int vwLastBull = bar_index
+var int vwLastBear = bar_index
+
+vwEarn  = request.earnings(syminfo.tickerid, earnings.actual, barmerge.gaps_on, barmerge.lookahead_on, ignore_invalid_symbol = true)
+vwDiv   = request.dividends(syminfo.tickerid, dividends.gross, barmerge.gaps_on, barmerge.lookahead_on, ignore_invalid_symbol = true)
+vwSplit = request.splits(syminfo.tickerid, splits.denominator, barmerge.gaps_on, barmerge.lookahead_on, ignore_invalid_symbol = true)
+
+bool vwNew = switch vwAnchor
+    "Earnings"  => not na(vwEarn)
+    "Dividends" => not na(vwDiv)
+    "Splits"    => not na(vwSplit)
+    "Session"   => timeframe.change("D")
+    "Week"      => timeframe.change("W")
+    "Month"     => timeframe.change("M")
+    "Quarter"   => timeframe.change("3M")
+    "Year"      => timeframe.change("12M")
+    "Decade"    => timeframe.change("12M") and year % 10 == 0
+    "Century"   => timeframe.change("12M") and year % 100 == 0
+    => false
+bool vwEsd = vwAnchor == "Earnings" or vwAnchor == "Dividends" or vwAnchor == "Splits"
+if na(vwSrc[1]) and not vwEsd
+    vwNew := true
+
+// sans volume fourni (certains CFD), le VWAP n'a pas de sens : il n'est pas tracé (le reste de l'indicateur continue)
+bool  vwHasVol = ta.cum(nz(volume)) > 0
+float vwValue  = na
+[vwV, vwUp, vwLo] = ta.vwap(vwSrc, vwNew, 1)
+if vwHasVol and not (vwHideDWM and timeframe.isdwm)
+    vwValue := vwV
+
+plot(vwValue, "VWAP", color = vwShow ? (vwAltCol ? (vwValue > vwValue[1] ? #00ff0d : #ff0000) : #ffffff) : na, offset = vwOffset, linewidth = 2)
+
+float vwGain = high - low[vwLook]
+float vwLoss = high[vwLook] - low
+float vwRng  = ta.highest(high, 20) - ta.lowest(low, 20)
+bool  vwGaps = false
+for i = 0 to vwLook
+    if math.abs(open[i] - close[i + 1]) > atr
+        vwGaps := true
+
+bool vwBull = close > close[1] and vwValue < vwValue[1] and vwGain > atr * vwAtrM and (bar_index - vwLastBull > 15 or (vwRng > atr * 2 and bar_index - vwLastBull > 10))
+if vwGaps
+    vwBull := false
+if vwBull and vwBullAl
+    alert("Bullish VWAP Divergence", alert.freq_once_per_bar_close)
+plot(vwBull ? low - atr * 0.5 : na, "Bullish Divergence Dot", color = vwBullC, linewidth = vwSize, style = plot.style_circles)
+if vwBull
+    vwLastBull := bar_index
+
+bool vwBear = close < close[1] and vwValue > vwValue[1] and vwLoss > atr * vwAtrM and (bar_index - vwLastBear > 15 or (vwRng > atr * 2 and bar_index - vwLastBear > 10))
+if vwGaps
+    vwBear := false
+if vwBear and vwBearAl
+    alert("Bearish VWAP Divergence", alert.freq_once_per_bar_close)
+plot(vwBear ? high + atr * 0.5 : na, "Bearish Divergence Dot", color = vwBearC, linewidth = vwSize, style = plot.style_circles)
+if vwBear
+    vwLastBear := bar_index
+alertcondition(vwBull, "Bullish VWAP Divergence", "CX Signaux : divergence VWAP haussière sur {{ticker}} ({{interval}})")
+alertcondition(vwBear, "Bearish VWAP Divergence", "CX Signaux : divergence VWAP baissière sur {{ticker}} ({{interval}})")
