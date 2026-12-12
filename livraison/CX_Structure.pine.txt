@@ -128,7 +128,7 @@ bool   eqOn   = input.bool(true, "Equal highs / lows (EQH / EQL)", group = G_L, 
 string eqTf1  = input.timeframe("60", "EQH / EQL : UT 1", group = G_L)
 string eqTf2  = input.timeframe("15", "EQH / EQL : UT 2", group = G_L)
 int    eqLen  = input.int(5, "EQH / EQL : pivot length", minval = 2, maxval = 30, group = G_L)
-float  eqTolM = input.float(0.15, "EQH / EQL : tolérance (× ATR 14 du graphique)", minval = 0.01, step = 0.01, group = G_L)
+float  eqTolM = input.float(0.1, "EQH / EQL : tolérance (× ATR 14 de l'UT du pivot)", minval = 0.01, step = 0.01, group = G_L)
 int    eqMax  = input.int(4, "EQH / EQL : max shown per side", minval = 1, maxval = 10, group = G_L)
 color  eqC    = input.color(#FFFFFF, "EQH / EQL color", group = G_L)
 
@@ -212,12 +212,20 @@ if not na(lqPL)
 // ============================================================================
 // EQH / EQL multi-UT (H1 et M15 par défaut), affichés sur l'UT du graphique
 // ============================================================================
+// Règles :
+//   1. Chaque UT (H1, M15) a ses sommets / creux confirmés (pivots), lus sur bougies terminées : pas de repeinture.
+//   2. Un sommet reste « candidat » tant qu'aucune mèche ne l'a dépassé de plus que la tolérance.
+//   3. Nouveau sommet à moins de la tolérance d'un candidat de la même UT (au-dessus OU en dessous) = EQH
+//      (EQL pour les creux). Tolérance = × ATR 14 de l'UT du pivot (H1 ou M15), pas de l'UT du graphique.
+//   4. Le niveau de l'EQH est le plus haut des deux sommets (le plus bas des deux creux pour l'EQL) ;
+//      un 3e sommet égal agrandit le même EQH au lieu d'en créer un nouveau.
+//   5. EQH / EQL pris dès qu'une mèche dépasse son niveau → retiré (alerte).
 f_eqPrev(int len) =>
-    [ta.pivothigh(high, len, len)[1], ta.pivotlow(low, len, len)[1], time[len + 1]]
+    [ta.pivothigh(high, len, len)[1], ta.pivotlow(low, len, len)[1], time[len + 1], ta.atr(14)[1]]
 bool eqOk1 = timeframe.in_seconds(eqTf1) >= timeframe.in_seconds()
 bool eqOk2 = timeframe.in_seconds(eqTf2) >= timeframe.in_seconds()
-[e1H, e1L, e1T] = request.security(syminfo.tickerid, eqOk1 ? eqTf1 : timeframe.period, f_eqPrev(eqLen), lookahead = barmerge.lookahead_on)
-[e2H, e2L, e2T] = request.security(syminfo.tickerid, eqOk2 ? eqTf2 : timeframe.period, f_eqPrev(eqLen), lookahead = barmerge.lookahead_on)
+[e1H, e1L, e1T, e1A] = request.security(syminfo.tickerid, eqOk1 ? eqTf1 : timeframe.period, f_eqPrev(eqLen), lookahead = barmerge.lookahead_on)
+[e2H, e2L, e2T, e2A] = request.security(syminfo.tickerid, eqOk2 ? eqTf2 : timeframe.period, f_eqPrev(eqLen), lookahead = barmerge.lookahead_on)
 bool eqNew1 = eqOk1 and timeframe.change(eqTf1)
 bool eqNew2 = eqOk2 and timeframe.change(eqTf2)
 
@@ -227,6 +235,8 @@ type EqP
     int   b
     int   side      // 1 sommet, -1 creux
     int   tf        // 1 ou 2
+    float tol       // tolérance en prix (ATR de l'UT du pivot)
+    int   n         // nombre de sommets / creux égaux
 var array<EqP> eqCand = array.new<EqP>()     // sommets / creux encore non pris
 var array<EqP> eqList = array.new<EqP>()     // EQH / EQL actifs
 
@@ -234,35 +244,45 @@ f_eqTag(int tf) =>
     string s = tf == 1 ? eqTf1 : eqTf2
     s == "60" ? "H1" : s == "240" ? "H4" : s == "15" ? "M15" : s == "30" ? "M30" : s == "5" ? "M5" : s
 
-f_eqAdd(float y, int t, int side, int tf) =>
-    if eqOn and not na(y)
-        float tol = eqTolM * nz(atr)
-        int   n   = array.size(eqCand)
-        if n > 0
-            for k = n - 1 to 0
-                EqP c = array.get(eqCand, k)
-                if c.tf == tf and c.side == side and math.abs(c.y - y) <= tol
-                    array.push(eqList, EqP.new(side == 1 ? math.max(c.y, y) : math.min(c.y, y), c.t, bar_index, side, tf))
-                    break
-        array.push(eqCand, EqP.new(y, t, bar_index, side, tf))
+f_eqAdd(float y, int t, int side, int tf, float tfAtr) =>
+    if eqOn and not na(y) and not na(tfAtr)
+        float tol = eqTolM * tfAtr
+        // 3e sommet égal : l'EQH existant s'agrandit
+        bool grown = false
+        for e in eqList
+            if e.tf == tf and e.side == side and math.abs(e.y - y) <= tol
+                e.y := side == 1 ? math.max(e.y, y) : math.min(e.y, y)
+                e.n += 1
+                grown := true
+                break
+        if not grown
+            int n = array.size(eqCand)
+            if n > 0
+                for k = n - 1 to 0
+                    EqP c = array.get(eqCand, k)
+                    if c.tf == tf and c.side == side and c.t != t and math.abs(c.y - y) <= tol
+                        array.push(eqList, EqP.new(side == 1 ? math.max(c.y, y) : math.min(c.y, y), c.t, bar_index, side, tf, tol, 2))
+                        break
+        array.push(eqCand, EqP.new(y, t, bar_index, side, tf, tol, 1))
         if array.size(eqCand) > 80
             array.shift(eqCand)
         if array.size(eqList) > 40
             array.shift(eqList)
 
 if eqNew1
-    f_eqAdd(e1H, e1T, 1, 1)
-    f_eqAdd(e1L, e1T, -1, 1)
+    f_eqAdd(e1H, e1T, 1, 1, e1A)
+    f_eqAdd(e1L, e1T, -1, 1, e1A)
 if eqNew2
-    f_eqAdd(e2H, e2T, 1, 2)
-    f_eqAdd(e2L, e2T, -1, 2)
+    f_eqAdd(e2H, e2T, 1, 2, e2A)
+    f_eqAdd(e2L, e2T, -1, 2, e2A)
 
-// pris par une mèche (après la bougie où ils sont connus) : retirés
+// candidats : retirés seulement quand une mèche les dépasse de plus que la tolérance
+// (un sommet un tout petit peu plus haut reste « égal ») ; EQH / EQL : retirés dès que la mèche passe le niveau
 bool eqTaken = false
 if array.size(eqCand) > 0
     for k = array.size(eqCand) - 1 to 0
         EqP c = array.get(eqCand, k)
-        if bar_index > c.b and (c.side == 1 ? high > c.y : low < c.y)
+        if bar_index > c.b and (c.side == 1 ? high > c.y + c.tol : low < c.y - c.tol)
             array.remove(eqCand, k)
 if array.size(eqList) > 0
     for k = array.size(eqList) - 1 to 0
@@ -293,7 +313,9 @@ if barstate.islast
                     nH += c.side == 1 ? 1 : 0
                     nL += c.side == -1 ? 1 : 0
                     array.push(eqLines, line.new(c.t, c.y, xe, c.y, xloc = xloc.bar_time, color = eqC, width = 1))
-                    array.push(eqLbls, label.new(c.t, c.y, (c.side == 1 ? "EQH " : "EQL ") + f_eqTag(c.tf), xloc = xloc.bar_time, style = c.side == 1 ? label.style_label_down : label.style_label_up, color = color.new(eqC, 100), textcolor = eqC, size = size.tiny, text_formatting = text.format_bold))
+                    // étiquette toujours à droite, au bout de la ligne
+                    string tx = (c.side == 1 ? "EQH " : "EQL ") + f_eqTag(c.tf) + (c.n > 2 ? " ×" + str.tostring(c.n) : "")
+                    array.push(eqLbls, label.new(xe, c.y, tx, xloc = xloc.bar_time, style = label.style_label_left, color = color.new(eqC, 100), textcolor = eqC, size = size.tiny, text_formatting = text.format_bold))
 
 // niveaux pris (mèche au-delà) : retirés ; Sweep ✓ si clôture revenue + volume
 float vAvg  = ta.sma(volume, 20)
